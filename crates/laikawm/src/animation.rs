@@ -35,6 +35,20 @@ pub struct Motion {
     old: Option<Old>,
 }
 
+/// The workspaces of an output, side by side, on their way after a switch.
+pub struct Strip {
+    /// How far the current workspace was from its place.
+    from: i32,
+    start: Instant,
+    animation: Animation,
+}
+
+impl Strip {
+    fn offset(&self, now: Instant) -> i32 {
+        (self.from as f64 * (1.0 - progress(self.start, &self.animation, now))).round() as i32
+    }
+}
+
 /// What a window showed before it changed size. Contents are not stretched
 /// to fit a moving edge: they would jump as soon as the client adapts, which
 /// happens somewhere along the way. The edge passes over them instead.
@@ -78,6 +92,10 @@ pub struct Ghost {
     pub window: WindowId,
     pub output: OutputId,
     pub drawn: Drawn,
+    /// Goes along with the workspaces, rather than fading.
+    slides: bool,
+    /// Fingers hold it, and have moved it this far.
+    held: Option<i32>,
     from: Rect,
     to: Rect,
     fade: (f32, f32),
@@ -230,8 +248,24 @@ fn uncovered(pieces: &[Piece], covered: Size<i32, Physical>) -> Vec<Piece> {
 
 impl Ghost {
     pub fn visual(&self, now: Instant) -> (Rect, f32) {
+        if let Some(moved) = self.held {
+            return (shifted(self.from, moved), self.fade.0);
+        }
         let at = progress(self.start, &self.animation, now);
         (between(self.from, self.to, at), mix(self.fade.0, self.fade.1, at))
+    }
+
+    /// Whether it is this window arriving where `rect` is, rather than its
+    /// picture on the far side: with two workspaces, one is on both.
+    pub fn is_at(&self, window: WindowId, rect: Rect, now: Instant) -> bool {
+        self.window == window
+            && (!self.slides || (self.visual(now).0.x - rect.x).abs() < rect.w.max(100) / 2)
+    }
+
+    /// Stops where it is.
+    fn hold(&mut self, now: Instant) {
+        let (rect, fade) = self.visual(now);
+        (self.from, self.fade, self.held) = (rect, (fade, fade), Some(0));
     }
 
     fn of(
@@ -253,6 +287,8 @@ impl Ghost {
             window,
             output: mapped.output,
             drawn: mapped.drawn.clone(),
+            slides: slide.is_some(),
+            held: None,
             from,
             to,
             fade: (fade, end),
@@ -286,9 +322,51 @@ impl State {
     /// last frame shows the final state.
     pub fn settle_animations(&mut self) {
         let now = Instant::now();
-        self.ghosts.retain(|g| !is_over(g.start, &g.animation, now));
+        self.ghosts.retain(|g| g.held.is_some() || !is_over(g.start, &g.animation, now));
+        self.strips.retain(|_, s| !is_over(s.start, &s.animation, now));
         for mapped in self.windows.values_mut() {
             mapped.motion.take_if(|m| is_over(m.start, &m.animation, now));
+        }
+    }
+
+    /// How far an output's workspace is from its place at the moment.
+    pub fn strip_offset(&self, output: OutputId) -> i32 {
+        self.strips.get(&output).map_or(0, |s| s.offset(Instant::now()))
+    }
+
+    /// Stops the workspaces of an output, for fingers to move them on.
+    pub fn hold_strip(&mut self, output: OutputId) {
+        let now = Instant::now();
+        self.strips.remove(&output);
+        self.ghosts.iter_mut().filter(|g| g.slides && g.output == output).for_each(|g| g.hold(now));
+    }
+
+    /// Lets go of them there, to return by themselves.
+    pub fn release_strip(&mut self, output: OutputId, from: i32) {
+        let animation = self.settings.current.animations.workspace_switch;
+        self.strips.insert(output, Strip { from, start: Instant::now(), animation });
+    }
+
+    /// Moves what is held of earlier workspaces.
+    pub fn move_held(&mut self, output: OutputId, moved: i32) {
+        for ghost in self.ghosts.iter_mut().filter(|g| g.output == output && g.held.is_some()) {
+            ghost.held = Some(moved);
+        }
+    }
+
+    /// Leaves a picture of a workspace that fingers no longer pull in, which
+    /// may still be in sight.
+    pub fn leave_held(&mut self, output: OutputId, guests: &[WindowId], moved: i32) {
+        let now = Instant::now();
+        let animation = self.settings.current.animations.workspace_switch;
+        for id in guests {
+            let Some(mapped) = self.windows.get(id) else { continue };
+            let Some(mut ghost) = Ghost::of(*id, mapped, now, animation, Some(0)) else { continue };
+            // As if it had been there when they took hold.
+            ghost.output = output;
+            ghost.from = shifted(ghost.from, -moved);
+            ghost.held = Some(moved);
+            self.ghosts.push(ghost);
         }
     }
 
@@ -303,6 +381,7 @@ impl State {
         let snap = std::mem::take(&mut self.snap) || self.drag.is_some();
         if !self.animates() {
             self.ghosts.clear();
+            self.strips.clear();
             for mapped in self.windows.values_mut() {
                 (mapped.motion, mapped.fresh, mapped.shift) = (None, false, 0);
             }
@@ -320,6 +399,27 @@ impl State {
             }
             (old != new).then_some(if new > old { width } else { -width })
         };
+        // Workspaces lie side by side and move as one, from wherever the last
+        // switch or the fingers have left them. Where that puts the new one.
+        let mut arriving = HashMap::new();
+        for output in shown.keys() {
+            let held = swiped.as_ref().filter(|s| s.output == *output);
+            let at = held.map_or_else(|| self.strip_offset(*output), |s| s.offset);
+            let dx = slide(*output);
+            let holds = self.ghosts.iter().any(|g| g.held.is_some() && g.output == *output);
+            if dx.is_none() && held.is_none() && !holds {
+                continue;
+            }
+            let from = at + dx.unwrap_or(0);
+            arriving.insert(*output, from);
+            for ghost in self.ghosts.iter_mut().filter(|g| g.slides && g.output == *output) {
+                ghost.hold(now);
+                (ghost.held, ghost.to) = (None, shifted(ghost.from, -from));
+                (ghost.start, ghost.animation) = (now, style.workspace_switch);
+            }
+            self.strips
+                .insert(*output, Strip { from, start: now, animation: style.workspace_switch });
+        }
         let start = |from, fade, animation: Animation| {
             (!animation.duration.is_zero()).then_some(Motion {
                 from,
@@ -363,11 +463,13 @@ impl State {
                 mapped.motion = start(small(to), 0.0, style.window_open);
             } else if !mapped.visible {
                 // If it was still on its way out, it turns round.
-                let leaving = self.ghosts.iter().position(|g| g.window == *id);
+                let dx = arriving.get(&place.output_id).copied().unwrap_or(0);
+                let expected = shifted(to, dx);
+                let leaving = self.ghosts.iter().position(|g| g.is_at(*id, expected, now));
                 let leaving = leaving.map(|i| self.ghosts.swap_remove(i).visual(now));
                 let leaving = leaving.or((shift != 0).then_some(seen));
-                mapped.motion = if let Some(dx) = slide(place.output_id) {
-                    let (from, fade) = leaving.unwrap_or((shifted(to, dx), 1.0));
+                mapped.motion = if slide(place.output_id).is_some() {
+                    let (from, fade) = leaving.unwrap_or((expected, 1.0));
                     start(from, fade, style.workspace_switch)
                 } else if place.kind == WindowKind::Floating {
                     let (from, fade) = leaving.unwrap_or((small(to), 0.0));

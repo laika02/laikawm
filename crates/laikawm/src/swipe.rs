@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use smithay::utils::{Logical, Point};
 use wm_config::{Action, Trigger};
-use wm_core::{Command, Direction, OutputId, WindowId};
+use wm_core::{Command, Direction, OutputId, Rect, WindowId};
 
 use crate::state::State;
 
@@ -27,6 +27,8 @@ const REST: Duration = Duration::from_millis(60);
 pub struct Swipe {
     fingers: u32,
     travelled: Point<f64, Logical>,
+    /// How far they had gone sideways when they took hold of the workspaces.
+    hold: f64,
     /// Horizontal, in units per millisecond.
     speed: f64,
     last: Instant,
@@ -39,6 +41,10 @@ pub struct Slide {
     /// Where the workspace comes from: a screen's width to the right, or to
     /// the left if negative.
     pub from: i32,
+    /// How far the current workspace is from its place, and was when the
+    /// fingers took hold: the last switch may not have been over.
+    pub offset: i32,
+    held_at: i32,
     /// Whether the fingers go left for it.
     leftward: bool,
     command: Command,
@@ -58,7 +64,8 @@ fn is_meant(done: f64, speed: f64) -> bool {
 impl State {
     pub fn swipe_begin(&mut self, fingers: u32) {
         let last = Instant::now();
-        self.swipe = Some(Swipe { fingers, travelled: Point::default(), speed: 0.0, last });
+        self.swipe =
+            Some(Swipe { fingers, travelled: Point::default(), hold: 0.0, speed: 0.0, last });
     }
 
     pub fn swipe_update(&mut self, delta: Point<f64, Logical>) {
@@ -74,19 +81,34 @@ impl State {
         if self.slide.is_none() && (x.abs() < DECIDED || x.abs() < y.abs()) {
             return;
         }
-        let leftward = x < 0.0;
-        if self.slide.as_ref().is_none_or(|s| s.leftward != leftward) {
-            self.drop_slide();
-            self.slide = self.slide_from(fingers, leftward);
+        let hold = swipe.hold;
+        let turned = |s: &Slide| if s.leftward { x > hold } else { x < hold };
+        if self.slide.as_ref().is_none_or(turned) {
+            let leftward = if self.slide.is_some() { x < hold } else { x < 0.0 };
+            let before = self.drop_slide();
+            self.slide = self.slide_from(fingers, leftward, before.map(|(_, at)| at));
+            if before.is_none() {
+                self.swipe.iter_mut().for_each(|s| s.hold = x);
+            }
+            if let Some((output, at)) = before.filter(|_| self.slide.is_none()) {
+                // Nothing is bound that way: everything returns to its place.
+                self.release_strip(output, at);
+                self.sync();
+            }
         }
-        let Some(slide) = &self.slide else { return };
-        let offset = ((x.abs() / FULL).min(1.0) * -slide.from as f64).round() as i32;
+        let hold = self.swipe.as_ref().map_or(x, |s| s.hold);
+        let Some(slide) = &mut self.slide else { return };
+        let part = ((x - hold).abs() / FULL).min(1.0);
+        let way = (-slide.from - slide.held_at) as f64;
+        slide.offset = slide.held_at + (part * way).round() as i32;
+        let (output, offset, moved) = (slide.output, slide.offset, slide.offset - slide.held_at);
         for id in &slide.leaving {
             self.windows.entry(*id).and_modify(|m| m.shift = offset);
         }
         for id in &slide.guests {
             self.windows.entry(*id).and_modify(|m| m.shift = offset + slide.from);
         }
+        self.move_held(output, moved);
         self.queue_redraw();
     }
 
@@ -118,15 +140,27 @@ impl State {
         self.fire(Trigger::Swipe(swipe.fingers, direction));
     }
 
-    /// Forgets the workspace under the fingers at once.
-    fn drop_slide(&mut self) {
-        if self.slide.take().is_some() {
-            self.windows.values_mut().for_each(|m| m.shift = 0);
+    /// Forgets the workspace under the fingers, which are back where they
+    /// took hold. Returns the output and where that was.
+    fn drop_slide(&mut self) -> Option<(OutputId, i32)> {
+        let slide = self.slide.take()?;
+        for id in slide.leaving.iter().chain(&slide.guests) {
+            let shift = if slide.guests.contains(id) { slide.from } else { 0 };
+            self.windows.entry(*id).and_modify(|m| m.shift = slide.held_at + shift);
         }
+        if slide.held_at != 0 {
+            self.leave_held(slide.output, &slide.guests, 0);
+        }
+        for id in &slide.guests {
+            self.windows.entry(*id).and_modify(|m| m.shift = 0);
+        }
+        self.move_held(slide.output, 0);
+        Some((slide.output, slide.held_at))
     }
 
     /// What this swipe would pull in, if it is bound to a change of workspace.
-    fn slide_from(&mut self, fingers: u32, leftward: bool) -> Option<Slide> {
+    /// `held_at` is where the current one is held, if it is already.
+    fn slide_from(&mut self, fingers: u32, leftward: bool, held_at: Option<i32>) -> Option<Slide> {
         if !self.animates() || self.drag.is_some() {
             return None;
         }
@@ -152,7 +186,13 @@ impl State {
         let (before, after) = (on_output(&self.model), on_output(&trial));
         // Sticky windows are on both and stay where they are.
         let leaving = before.iter().map(|p| p.window_id);
-        let leaving = leaving.filter(|id| !after.iter().any(|p| p.window_id == *id)).collect();
+        let leaving: Vec<_> =
+            leaving.filter(|id| !after.iter().any(|p| p.window_id == *id)).collect();
+        let held_at = held_at.unwrap_or_else(|| self.strip_offset(output));
+        self.hold_strip(output);
+        for id in &leaving {
+            self.windows.entry(*id).and_modify(|m| (m.motion, m.shift) = (None, held_at));
+        }
         let mut guests = Vec::new();
         for place in &after {
             if self.stack.contains(&place.window_id) {
@@ -162,7 +202,6 @@ impl State {
             self.put(place, tabs.unwrap_or_default());
             guests.push(place.window_id);
         }
-        self.ghosts.retain(|g| !guests.contains(&g.window));
         // Later ones are on the right, as when a key switches. The next one is
         // there too when it is the first again.
         let from_right = match command {
@@ -171,7 +210,27 @@ impl State {
             _ => new > old,
         };
         let from = if from_right { width } else { -width };
-        Some(Slide { output, from, leftward, command, guests, leaving, focus: trial.focused() })
+        // The live windows take the place of their pictures.
+        let now = Instant::now();
+        self.ghosts.retain(|g| {
+            let place =
+                after.iter().find(|p| guests.contains(&p.window_id) && p.window_id == g.window);
+            !place.is_some_and(|p| {
+                g.is_at(g.window, Rect { x: p.rect.x + held_at + from, ..p.rect }, now)
+            })
+        });
+        let offset = held_at;
+        Some(Slide {
+            output,
+            from,
+            offset,
+            held_at,
+            leftward,
+            command,
+            guests,
+            leaving,
+            focus: trial.focused(),
+        })
     }
 }
 

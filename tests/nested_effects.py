@@ -191,8 +191,9 @@ def swipes(t):
     left, middle = 9, 400
     assert t.screenshot("still")(left, middle) == FOCUSED
 
-    # The next workspace comes from the right: 105 of 350 units, 30% of the width.
-    for _ in range(3):
+    # The next workspace comes from the right. The first movement only takes
+    # hold; then 105 of 350 units are 30% of the width.
+    for _ in range(4):
         swipe(dx=35)
 
     def edges(name):
@@ -215,16 +216,63 @@ def swipes(t):
     swipe(end=True)
     assert active() == 2 and t.focused() == a
     wait("arrival", lambda: t.screenshot("arrived")(left, middle) == FOCUSED, 3)
-    # No swipe to the left is bound from here but the one back.
     for _ in range(5):
         swipe(dx=-35)
     swipe(end=True)
     assert active() == 1 and t.focused() == b["id"]
+    time.sleep(0.5)
+
+    # Taken hold of again while still on the way: nothing jumps, and the
+    # workspaces stay side by side, with two gaps and borders between them.
+    configure(t, SLOW + """gestures {
+        swipe-right fingers=3 { workspace-next; }
+        swipe-left fingers=3 { workspace-previous; }
+    }""")
+    seams = lambda e: [x for x in e if x + 18 in e and 0 < x < 1262]
+    for back in (True, False):
+        home = active()
+        for _ in range(3):
+            swipe(dx=40)
+        swipe(end=True)
+        assert active() != home, "a flick"
+        time.sleep(0.25)
+        before = seams(edges("on the way"))
+        swipe(dx=-12 if back else 12)
+        held = wait("being held", lambda: (e := edges("held")) == edges("held") and e)
+        assert before and seams(held), ("torn apart", back, before, held)
+        assert -400 < seams(held)[0] - before[0] <= 2, ("a jump", back, before, seams(held))
+        # On from there, without a jump either.
+        swipe(dx=-7 if back else 7)
+        # What is left of the way, 1280 less or more of it, in 350 parts.
+        time.sleep(0.1)
+        moved = seams(edges("moved on"))[0] - seams(held)[0]
+        assert (0 < moved < 40) if back else (-60 < moved < 0), ("moved", back, moved)
+        swipe(dx=0)
+        time.sleep(0.1)
+        swipe(end=True)
+        t.settled(2)
+        time.sleep(1.6)
+        assert edges("at rest")[0] in (8, 9), "not back in place"
+    # All the way: it is there already, and letting go moves nothing.
+    home = active()
+    for _ in range(12):
+        swipe(dx=40)
+    there = wait("all the way", lambda: (e := edges("all the way"))[0] in (8, 9) and e)
+    swipe(end=True)
+    assert active() != home
+    for _ in range(6):
+        assert edges("let go") == there, "it moves again after letting go"
+    t.ctl("workspace", 1)
+    t.settled(2)
+    time.sleep(1.6)
+    step("swipes and switches in quick succession move the workspaces as one")
+
     # Bound the other way around, it still does.
     configure(t, SLOW + "gestures {\n swipe-left fingers=3 { workspace-next; }\n}")
-    for _ in range(3):
+    for _ in range(4):
         swipe(dx=-35)
     wait("the other fingers", lambda: 1280 - 384 + 9 in edges("mirrored"))
+    swipe(dx=35)
     time.sleep(0.1)
     swipe(dx=0)
     swipe(end=True)

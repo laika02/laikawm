@@ -92,7 +92,7 @@ use wm_core::{
 };
 
 use crate::{
-    animation::{Drawn, Ghost, Motion},
+    animation::{Drawn, Ghost, Motion, Strip},
     backend::Backend,
     blur::Backdrop,
     capture::Capture,
@@ -276,6 +276,8 @@ pub struct State {
     /// The touchpad swipe under way, and the workspace it pulls in.
     pub swipe: Option<Swipe>,
     pub slide: Option<Slide>,
+    /// Workspaces that still move after a switch.
+    pub strips: HashMap<OutputId, Strip>,
     /// A virtual keyboard has replaced the configured keymap.
     pub foreign_keymap: bool,
 
@@ -448,6 +450,7 @@ impl State {
             xwayland: None,
             swipe: None,
             slide: None,
+            strips: HashMap::new(),
             blur_version: CommitCounter::default(),
             foreign_keymap: false,
             settings,
