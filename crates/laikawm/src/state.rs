@@ -838,6 +838,15 @@ impl State {
         if let Some(x) = &self.xwayland {
             out.push(("DISPLAY".into(), x.display().into()));
         }
+        // So that key bindings and scripts find laikactl, installed or not.
+        let own_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+        if let Some(dir) = own_dir {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let dirs: Vec<_> = std::env::split_paths(&path).chain([dir]).collect();
+            if let Ok(path) = std::env::join_paths(dirs) {
+                out.push(("PATH".into(), path));
+            }
+        }
         // Last, so that the user's own settings win.
         let own = &self.settings.current.environment;
         out.extend(own.iter().map(|(name, value)| (name.clone(), value.into())));

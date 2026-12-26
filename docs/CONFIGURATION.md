@@ -30,9 +30,15 @@ starts, the built-in configuration is used.
 | Block | Settings |
 |---|---|
 | `layout` | `gap-inner`, `gap-outer` (0-500), `split-ratio` (0.1-0.9, for new splits) |
-| `appearance` | `background`; `border { width; focused; unfocused; }`; `tabs { height; active; inactive; }` |
+| `appearance` | `background`; `border { width; focused; unfocused; urgent; }`; `tabs { height; active; inactive; }`; `corner-radius`; `dim-inactive` (0-1); `shadow { radius; focused; unfocused; }` |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
-| `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }` |
+| `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }`; `touchpad` and `mouse`: `natural-scroll`, `middle-emulation`, `left-handed`, `accel-speed`, `accel-profile`; `touchpad` also `tap`, `tap-drag`, `disable-while-typing` |
+| `output "NAME"` | `mode "1920x1080@60"`, `scale`, `position X Y`, `rotation` (0, 90, 180, 270), `vrr`, `enabled`. The name is the connector or `"make model serial"` |
+| `cursor` | `theme`, `size` |
+| `environment` | `NAME "value"`, for programs laikawm starts |
+| `gestures` | `swipe-left fingers=3 { ... }`, also `-right`, `-up`, `-down` |
+
+`output`, `touchpad`, `mouse` and swipes have no effect when nested.
 
 Colors are `"#rrggbb"` or `"#rrggbbaa"`. In nested sessions `Mod` is Alt
 whatever `mod` says, unless `--mod` is given.
@@ -42,6 +48,9 @@ At the top level there are also:
 - `include "file.kdl"`: relative to the including file; `~/` works. Read in
   place, so later settings win. The same key bound twice is an error.
 - `spawn-at-startup "program" "argument"`: no shell is involved.
+- `spawn-sh-at-startup "command line"`: run by `sh`.
+- `xwayland #false`: do not offer X11.
+- `lid-close { ... }` and `lid-open { ... }`: actions, as in a binding.
 
 ## Bindings
 
@@ -60,22 +69,27 @@ Modifiers are `Mod`, `Shift`, `Ctrl`, `Alt` and `Super`. The key is the xkb
 name of what the key produces *without* Shift: `Shift+1`, not `exclam`. On
 layouts without Latin letters, the Latin letter of the key counts. In a mode,
 unbound keys do nothing, and `Mod` may still be held from entering it.
+`repeat=#true` repeats while held; `when-locked=#true` also works while the
+session is locked.
 
 | Action | Argument |
 |---|---|
 | `focus`, `move`, `swap` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `resize` | direction and pixels |
-| `split` | `"horizontal"`, `"vertical"`, `"none"` |
+| `split` | `"horizontal"`, `"vertical"`, `"toggle"`, `"none"`; for the next window |
 | `workspace`, `move-to-workspace` | number |
 | `join-tabs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `detach-tab`, `ungroup-tabs`, `next-tab`, `previous-tab` | |
-| `workspace-back-and-forth` | |
+| `workspace-back-and-forth`, `workspace-next`, `workspace-previous` | |
+| `float` | `#true` or `#false` |
+| `power-outputs` | `"on"` or `"off"` |
 | `focus-output`, `move-to-output`, `move-workspace-to-output`, `swap-outputs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `float-toggle`, `focus-layer-toggle`, `sticky-toggle` | |
 | `maximize-toggle`, `fullscreen-toggle` | |
 | `scratchpad-toggle`, `move-to-scratchpad` | |
 | `window-close` | |
 | `exec` | program and arguments |
+| `exec-sh` | a command line for `sh` |
 | `enter-mode`, `exit-mode` | mode name; none |
 | `reload-config`, `quit` | |
 
@@ -95,5 +109,7 @@ must both fit. Patterns are regular expressions and match anywhere unless
 anchored. If several rules apply, later ones win setting by setting.
 
 Settings: `floating`, `size` (content, floating windows only), `workspace`,
-`maximized`, `fullscreen`. Rules apply when a window opens; later title
-changes have no effect. `laikactl get windows` shows app ids and titles.
+`maximized`, `fullscreen`, `sticky`, `border` (width), `opacity` (0-1), `dim`
+(`#false` exempts from `dim-inactive`). Rules apply when a window opens; later
+title changes have no effect. Changed `border`, `opacity` and `dim` rules also
+reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.

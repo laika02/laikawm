@@ -1,0 +1,51 @@
+#!/bin/sh
+# Starts laikawm on a text console, with a session bus and a log file.
+#
+#   laikawm-session [--try SECONDS] [LAIKAWM ARGUMENTS...]
+#
+# --try ends the session by itself after that time, for a first start on new
+# hardware. Uses the laikawm next to this script, or else the one in PATH.
+set -eu
+
+here=$(dirname -- "$(readlink -f -- "$0")")
+bin=$here/laikawm
+[ -x "$bin" ] || bin=$(command -v laikawm) || {
+    echo "laikawm-session: laikawm not found" >&2
+    exit 127
+}
+
+limit=
+if [ "${1:-}" = --try ]; then
+    limit=${2:?--try needs a number of seconds}
+    shift 2
+fi
+
+if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+    echo "laikawm-session: a graphical session is running here; log in on a text console" >&2
+    exit 1
+fi
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    echo "laikawm-session: XDG_RUNTIME_DIR is not set; is elogind or systemd-logind running?" >&2
+    exit 1
+fi
+
+logs=${XDG_STATE_HOME:-$HOME/.local/state}/laikawm
+mkdir -p "$logs"
+log=$logs/laikawm.log
+[ ! -f "$log" ] || mv -f "$log" "$log.old"
+echo "Starting laikawm; its log is $log"
+
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=laikawm
+set -- "$bin" "$@"
+# SIGTERM is a clean exit; the harder one is for a compositor that hangs.
+[ -z "$limit" ] || set -- timeout --foreground --kill-after=5 "$limit" "$@"
+# A bus of our own, so that another session's programs stay with it.
+[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || set -- dbus-run-session -- "$@"
+
+status=0
+"$@" >"$log" 2>&1 || status=$?
+if [ "$status" -ne 0 ] && { [ "$status" -ne 124 ] || [ -z "$limit" ]; }; then
+    echo "laikawm ended with status $status. The end of its log:" >&2
+    tail -n 15 "$log" >&2
+fi
+exit "$status"

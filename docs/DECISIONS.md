@@ -87,7 +87,22 @@ The owner's choice. It permits adapting code from other GPL compositors, with
 attribution. `wm-ipc` is MIT OR Apache-2.0, so any program may use it to talk
 to laikawm. Dependencies are all permissive.
 
+## ADR-15: X11 through xwayland-satellite
+
+It turns X11 windows into ordinary Wayland clients, so the window model needs
+no X11 cases. It is started when the first X11 program connects, and is an
+optional dependency. The cost: X11 programs cannot place their own windows.
+
+## ADR-16: Capture through ext-image-copy-capture only
+
+grim and xdg-desktop-portal-wlr support it, and Smithay implements it.
+Privileged protocols such as this are hidden from sandboxed clients.
+
+## ADR-17: The lock fails closed
+
+Only the lock program's own unlock request opens the session. If it dies, the
+screen stays blank and another lock program may take over. IPC is refused.
+
 ## Open
 
-- **Screencast backend** and **XWayland** (Smithay's or xwayland-satellite):
-  to be evaluated before M4.
+- Several GPUs, and whether to add wlr-screencopy for older tools.

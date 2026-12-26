@@ -11,4 +11,9 @@
 - Tab groups: several windows sharing a tile.
 - KDL configuration, reloaded on save: bindings, modes, window rules, layout,
   colors, keyboard, startup programs.
+- Runs on a text console, driving displays and input devices itself. Not yet
+  tested on hardware.
+- Screen lock, screenshots, X11 programs through xwayland-satellite,
+  workspace buttons in bars, input methods, idle notification.
+- Rounded corners, shadows, dimming and opacity.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.

@@ -45,6 +45,10 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `layout.split_next` | `axis`: `horizontal`, `vertical` or null | `split AXIS` |
 | `workspace.select` | `workspace` | `workspace N` |
 | `workspace.back_and_forth` | | `back-and-forth` |
+| `workspace.next`, `workspace.previous` | | `workspace next`, `workspace previous` |
+| `window.set_floating` | `floating` | `float on`, `float off` |
+| `layout.toggle_split_next` | | `split toggle` |
+| `outputs.power` | `on` | `outputs on`, `outputs off` |
 | `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |
 | `workspace.swap_with_output` | `direction` | `swap-outputs DIR` |
 | `window.move_to_output` | `direction` | `move-to-output DIR` |
@@ -67,6 +71,9 @@ the same `name`. `nested.set_outputs` exists for testing in the nested backend.
 `outcome` is `changed`; `unchanged` when valid but without effect, such as
 focusing past the last tile; or `requested` for close, which the client may
 refuse.
+
+While the session is locked, only `system.version` and `outputs.power` are
+answered, and events wait until it is unlocked.
 
 | Error code | Meaning |
 |---|---|

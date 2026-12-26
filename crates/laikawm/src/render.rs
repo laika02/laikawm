@@ -63,7 +63,7 @@ impl State {
         let scale = Scale::from(screen.output.current_scale().fractional_scale());
         let corner = screen.output.current_location();
         let pixels = screen.pixels();
-        let cursor = if with_cursor && self.draws_cursor() || self.dnd_icon.is_some() {
+        let cursor = if with_cursor && (self.draws_cursor() || self.dnd_icon.is_some()) {
             self.cursor_elements(corner, scale)
         } else {
             Vec::new()

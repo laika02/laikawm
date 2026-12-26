@@ -57,10 +57,13 @@ uniform vec4 color;
 uniform float radius;
 uniform float width;
 uniform float margin;
+uniform float scale;
 
 void main() {
-    vec2 at = v_coords * size - margin;
-    float d = rounded(at, size - 2.0 * margin, radius);
+    // `size` is in logical pixels, everything else in physical ones.
+    vec2 pixels = size * scale;
+    vec2 at = v_coords * pixels - margin;
+    float d = rounded(at, pixels - 2.0 * margin, radius);
     float cover;
     if (width > 0.0) {
         cover = clamp(0.5 - d, 0.0, 1.0) * clamp(0.5 + d + width, 0.0, 1.0);
@@ -105,6 +108,7 @@ impl Shaders {
                 name("radius", UniformType::_1f),
                 name("width", UniformType::_1f),
                 name("margin", UniformType::_1f),
+                name("scale", UniformType::_1f),
             ],
         )?;
         Ok(Self { surface, frame })
@@ -119,7 +123,7 @@ pub const FILL: f32 = 1e5;
 #[derive(Default)]
 pub struct Frame {
     element: Option<PixelShaderElement>,
-    drawn: Option<([f32; 4], f32, f32, f32)>,
+    drawn: Option<([f32; 4], f32, f32, f32, f32)>,
 }
 
 impl Frame {
@@ -139,13 +143,14 @@ impl Frame {
     ) -> PixelShaderElement {
         let at = Point::from((inner.x - margin, inner.y - margin)) - corner;
         let area = Rectangle::new(at, (inner.w + 2 * margin, inner.h + 2 * margin).into());
-        let key = (color, radius, width, margin as f32 * scale as f32);
+        let key = (color, radius, width, margin as f32 * scale as f32, scale as f32);
         let uniforms = || {
             vec![
                 Uniform::new("color", key.0),
                 Uniform::new("radius", key.1),
                 Uniform::new("width", key.2),
                 Uniform::new("margin", key.3),
+                Uniform::new("scale", key.4),
             ]
         };
         let element = self.element.get_or_insert_with(|| {

@@ -24,6 +24,8 @@ tools/remote.sh test --workspace      # same, on the owner's build host
   contact to the owner.
 - Do not advertise a protocol global that is not implemented and exercised.
 - Local only: no pushing, publishing or hosting unless asked.
-- No license is chosen; do not add one or copy in incompatible code.
+- GPL-3.0-or-later, `wm-ipc` MIT OR Apache-2.0. Do not copy in incompatible
+  code; attribute what is adapted.
+- The owner tests on hardware. Never start laikawm without `--nested`.
 - A feature is done when it was exercised. Update STATUS.md and
   docs/PROTOCOLS.md in the same commit, and record what was *not* tested.

@@ -534,6 +534,8 @@ impl State {
         native.powered = on;
         for monitor in native.monitors.values_mut() {
             monitor.wanted = true;
+            // A frame dropped by switching off is never reported as shown.
+            monitor.flipping = false;
             if !on && let Err(e) = monitor.drm.with_compositor(|c| c.clear()) {
                 tracing::warn!("switching {} off: {e}", monitor.name);
             }

@@ -3,13 +3,14 @@
 A minimal Wayland compositor in Rust with a persistent dwindle layout.
 
 **Status: early development.** It runs as a window inside another Wayland
-session and tiles real clients. It cannot yet drive a display itself, so it is
-not usable as a desktop. [STATUS.md](STATUS.md) says exactly what works.
+session, where it is tested, and on a text console, where it is new and so far
+**untested on real hardware**. [STATUS.md](STATUS.md) says exactly what works.
 
 ## Try it
 
-Needs Rust 1.95+, a C toolchain, pkg-config, Mesa (EGL/GLES), libdrm,
-libxkbcommon and wayland. From inside a Wayland session:
+Needs Rust 1.95+, a C toolchain, pkg-config, Mesa (EGL/GLES, GBM), libdrm,
+libinput, libseat, libudev, libdisplay-info, libxkbcommon and wayland. X11
+programs also need `xwayland-satellite`. From inside a Wayland session:
 
 ```sh
 cargo run -p laikawm -- --nested -- alacritty
@@ -20,6 +21,15 @@ unplugs the second, `laikactl nested-outputs 1 2` plugs it in again.
 
 Your session is untouched: laikawm has its own Wayland and IPC sockets and
 does not change the host's environment or D-Bus.
+
+## On a text console
+
+See [docs/SESSION.md](docs/SESSION.md). In short, with the binaries next to
+`dist/laikawm-session`, or in `PATH`:
+
+```sh
+laikawm-session --try 60      # ends by itself after a minute
+```
 
 ## Keys
 
@@ -49,6 +59,7 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+Tab | Previously active workspace |
 | Mod+Comma / Mod+Period | Focus the output to the left / right |
 | ... with Shift / Ctrl | Send the window / the workspace there |
+| Ctrl+Alt+F1..F12 | Switch virtual terminal (text console only) |
 | Mod+Shift+R | Reload the configuration |
 | Mod+Shift+E | Quit |
 
@@ -72,7 +83,7 @@ laikactl subscribe          # one JSON event per line
 
 ## Documentation
 
-[Configuration](docs/CONFIGURATION.md) ·
+[Configuration](docs/CONFIGURATION.md) · [Session](docs/SESSION.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [IPC](docs/IPC.md) ·
 [Protocols](docs/PROTOCOLS.md) · [Testing](docs/TESTING.md) ·
 [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) ·

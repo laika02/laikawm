@@ -11,17 +11,25 @@
 | xdg-decoration | Always server-side; the only decoration is a border |
 | wlr-layer-shell | Exercised with waybar, swaybg and an exclusive-keyboard launcher; popups from layers untested |
 | linux-dmabuf (v4 feedback when a render node is found) | Advertised; not separately verified |
-| fractional-scale, viewporter | Advertised; untested above scale 1 |
+| fractional-scale, viewporter | Exercised at scale 1.5 and 2 |
 | cursor-shape | Advertised; shapes shown by the host cursor |
 | wl_data_device | Clipboard exercised; drag and drop untested |
-| primary-selection | Advertised; untested |
+| primary-selection | Exercised with wl-clipboard |
+| wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
+| ext-session-lock | Exercised with swaylock, including its crash |
+| ext-image-copy-capture | Outputs into shm exercised with grim; windows and dmabuf untested |
+| ext-workspace | Exercised with waybar |
+| virtual-keyboard | Exercised |
+| X11 | Exercised through xwayland-satellite |
+| ext-foreign-toplevel-list, xdg-activation, ext-idle-notify, idle-inhibit | Advertised; untested |
+| pointer-constraints, relative-pointer, pointer-gestures | Advertised; need the native backend, untested |
+| input-method, text-input, security-context | Advertised; untested |
+| presentation-time, single-pixel-buffer, alpha-modifier, content-type | Advertised; not separately verified |
+| linux-drm-syncobj | Native backend only; untested |
 
 ## Smithay coverage at the pinned revision
 
-Available for later: session-lock, foreign-toplevel-list,
-image-copy-capture, image-capture-source, background-effect, idle-notify,
-idle-inhibit, drm-syncobj, data-control, text-input, input-method,
-pointer-constraints, relative-pointer, presentation-time, xdg-activation.
+Available but unused: background-effect.
 
 **Missing, needs our own glue:** wlr-output-management, wlr-screencopy,
 tearing-control, color-management. Found by searching `src/wayland`;

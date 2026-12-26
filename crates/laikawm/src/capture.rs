@@ -46,10 +46,23 @@ pub struct Capture {
     session: Session,
     /// Tells whether the source changed since the last frame.
     changes: OutputDamageTracker,
-    size: Size<i32, Physical>,
+    size: Extent,
     waiting: Option<Frame>,
     /// The first frame is due at once, changed or not.
     fresh: bool,
+}
+
+/// How large a picture of a source is, and the scale it is drawn at.
+#[derive(Clone, Copy, PartialEq)]
+struct Extent {
+    pixels: Size<i32, Physical>,
+    scale: f64,
+}
+
+impl Extent {
+    fn tracker(self) -> OutputDamageTracker {
+        OutputDamageTracker::new(self.pixels, self.scale, Transform::Normal)
+    }
 }
 
 enum Source {
@@ -99,14 +112,14 @@ impl ImageCopyCaptureHandler for State {
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
         let source = self.find_source(source)?;
         let size = self.source_size(&source)?;
-        Some(self.constraints(size))
+        Some(self.constraints(size.pixels))
     }
 
     fn new_session(&mut self, session: Session) {
         let size = self.find_source(&session.source()).and_then(|s| self.source_size(&s));
         // Dropping the session tells the client that the source is gone.
         let Some(size) = size else { return };
-        let changes = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let changes = size.tracker();
         self.captures.push(Capture { session, changes, size, waiting: None, fresh: true });
     }
 
@@ -144,18 +157,21 @@ impl State {
         self.screens.iter().position(|s| s.output == output).map(Source::Output)
     }
 
-    fn source_size(&self, source: &Source) -> Option<Size<i32, Physical>> {
-        let size = match source {
-            Source::Output(index) => self.screens[*index].pixels(),
+    fn source_size(&self, source: &Source) -> Option<Extent> {
+        let (pixels, scale) = match source {
+            Source::Output(index) => {
+                let screen = &self.screens[*index];
+                (screen.pixels(), screen.output.current_scale().fractional_scale())
+            }
             Source::Window(id) => {
                 let mapped = self.windows.get(id)?;
                 let c = mapped.content();
                 let scale = self.window_scale(mapped);
-                Size::<i32, smithay::utils::Logical>::from((c.w, c.h))
-                    .to_physical_precise_round(scale)
+                let size = Size::<i32, smithay::utils::Logical>::from((c.w, c.h));
+                (size.to_physical_precise_round(scale), scale)
             }
         };
-        (size.w > 0 && size.h > 0).then_some(size)
+        (pixels.w > 0 && pixels.h > 0).then_some(Extent { pixels, scale })
     }
 
     fn constraints(&mut self, size: Size<i32, Physical>) -> BufferConstraints {
@@ -205,9 +221,9 @@ impl State {
             };
             if size != capture.size {
                 capture.size = size;
-                capture.changes = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+                capture.changes = size.tracker();
                 capture.fresh = true;
-                capture.session.update_constraints(self.constraints(size));
+                capture.session.update_constraints(self.constraints(size.pixels));
             }
             self.serve_capture(capture, source);
             true
@@ -257,7 +273,7 @@ impl State {
 fn draw<T>(
     renderer: &mut GlesRenderer,
     target: &mut T,
-    size: Size<i32, Physical>,
+    size: Extent,
     elements: &[OutputElement],
     background: Color32F,
 ) -> Result<()>
@@ -265,7 +281,7 @@ where
     GlesRenderer: Bind<T>,
 {
     let mut framebuffer = renderer.bind(target).map_err(|e| anyhow!("bind: {e}"))?;
-    let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+    let mut tracker = size.tracker();
     let result = tracker
         .render_output(renderer, &mut framebuffer, 0, elements, background)
         .map_err(|e| anyhow!("draw: {e}"))?;
@@ -275,7 +291,7 @@ where
 fn draw_into(
     renderer: &mut GlesRenderer,
     target: &mut Dmabuf,
-    size: Size<i32, Physical>,
+    size: Extent,
     elements: &[OutputElement],
     background: Color32F,
 ) -> Result<()> {
@@ -285,11 +301,11 @@ fn draw_into(
 fn copy_to_shm(
     renderer: &mut GlesRenderer,
     buffer: &WlBuffer,
-    size: Size<i32, Physical>,
+    size: Extent,
     elements: &[OutputElement],
     background: Color32F,
 ) -> Result<()> {
-    let extent: Size<i32, Buffer> = (size.w, size.h).into();
+    let extent: Size<i32, Buffer> = (size.pixels.w, size.pixels.h).into();
     let mut texture: GlesTexture =
         renderer.create_buffer(Fourcc::Abgr8888, extent).map_err(|e| anyhow!("texture: {e}"))?;
     draw(renderer, &mut texture, size, elements, background)?;
@@ -302,11 +318,11 @@ fn copy_to_shm(
     drop(framebuffer);
     let pixels = renderer.map_texture(&mapping).map_err(|e| anyhow!("read back: {e}"))?;
     let copied = with_buffer_contents_mut(buffer, |target, length, data| {
-        let row = size.w as usize * 4;
+        let row = size.pixels.w as usize * 4;
         let (stride, offset) = (data.stride as usize, data.offset as usize);
-        let rows = size.h as usize;
-        let fits = data.width == size.w
-            && data.height == size.h
+        let rows = size.pixels.h as usize;
+        let fits = data.width == size.pixels.w
+            && data.height == size.pixels.h
             && stride >= row
             && offset + stride * (rows - 1) + row <= length
             && pixels.len() >= row * rows;

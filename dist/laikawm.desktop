@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=laikawm
+Comment=Tiling Wayland compositor
+Exec=laikawm-session
+Type=Application
+DesktopNames=laikawm

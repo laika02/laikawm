@@ -282,6 +282,12 @@ class Session:
 
         return wait(f"{count} settled windows", probe)
 
+    def host_command(self, *words):
+        """Has the private Sway around laikawm do something."""
+        [sock] = self.runtime.glob("sway-ipc*")
+        env = self.env | self.host_env | {"SWAYSOCK": str(sock)}
+        subprocess.run(["swaymsg", *words], env=env, check=True, capture_output=True, timeout=5)
+
     def screenshot(self, name, env=None):
         """What the host shows, or with `inner_env` what laikawm captures."""
         path = self.work / f"{name}.ppm"

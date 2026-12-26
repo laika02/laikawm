@@ -8,11 +8,15 @@ python3 tests/nested_windows.py target/debug    # drags, floating, popups
 python3 tests/nested_shell.py target/debug      # bar, launcher, scratchpad
 python3 tests/nested_config.py target/debug     # configuration, rules, events
 python3 tests/nested_outputs.py target/debug    # several outputs, hotplug
+python3 tests/nested_desktop.py target/debug    # lock, capture, effects
+python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
+python3 tests/nested_x11.py target/debug        # X11 programs
 ```
 
 The end-to-end tests start a private headless Sway, run laikawm in it with
 real clients, and drive it with a virtual keyboard and pointer. They need
-`sway`, `alacritty`, `grim`, Python 3 and a GPU render node; the second also
+`sway`, `alacritty`, `grim`, Python 3 and a GPU render node; the desktop one
+also swaylock and waybar, the X11 one xwayland-satellite and tkinter; the second
 PyGObject with GTK 3 and `wl-clipboard`, the third waybar, swaybg and
 gtk-layer-shell, the fourth GTK 3, the
 fifth GTK 3 and waybar. They are independent and may run at
@@ -20,8 +24,9 @@ the same time; each takes about 10 seconds. `tests/harness.py` has the shared
 parts. `--keep DIR` saves logs and the last screenshot. They check
 pixels as well as IPC state, and fail if laikawm logs an error.
 
-They do not cover drag and drop, scaling above 1 or anything needing real
-display hardware.
+They do not cover drag and drop, or anything in `native.rs`: displays, mode
+setting, libinput devices, gestures, the lid and console switching. That needs
+a person at a text console; see [SESSION.md](SESSION.md).
 
 ## Remote builds
 
