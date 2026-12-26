@@ -114,7 +114,7 @@ def workspace_buttons(t):
 
 def prompt(t):
     middle = lambda name: t.screenshot(name)(640, 350)
-    PANEL = (16, 16, 16)
+    PANEL = (11, 11, 11)
     before = middle("unasked")
     t.user.press("alt", "q")
     wait("prompt", lambda: middle("prompt") == PANEL)

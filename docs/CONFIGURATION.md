@@ -145,13 +145,14 @@ or switching to another console takes the tint off. Nested sessions keep track o
 `profiler on` (or `off`, the default) shows a panel in the lower right corner
 of each screen, about the last 240 frames:
 
-- **FPS**: frames in the last second in which something was drawn. Nothing is
+- **fps**: frames in the last second in which something was drawn. Nothing is
   drawn while nothing changes, so a low number is normal.
-- **CPU**, **GPU**: time per frame, average and longest. **BLUR** is the part
-  of the GPU time spent on live blur; `xray` blur is not told apart.
-- **LATE**: frames that missed a refresh. Always 0 in nested sessions, which
+- **CPU**, **GPU**: time per frame, average and longest. **Blur** is the part
+  of the GPU time spent on live blur, without the shared blur of the wallpaper.
+  Times longer than a refresh are red.
+- **late**: frames that missed a refresh. Always 0 in nested sessions, which
   also have a single panel for all their outputs.
-- The graph has a bar per frame, for the longer of CPU and GPU time. The line
+- The graph shows the CPU and GPU time of the last 120 frames. The dashed line
   is the time between two refreshes; frames above it or late are red.
 
 `laikactl profile` prints the same with 95th percentiles, and `prepare_ms`,

@@ -27,7 +27,12 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 
-use crate::{canvas::Canvas, state::State};
+use wm_config::{Color, Config};
+
+use crate::{
+    canvas::{Canvas, mix, width},
+    state::State,
+};
 
 /// How many frames the numbers are about.
 const KEPT: usize = 240;
@@ -340,12 +345,13 @@ impl Profiler {
         output: &str,
         pixels: Size<i32, Physical>,
         scale: f64,
+        colors: Colors,
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let track = self.tracks.get_mut(output)?;
         let zoom = scale.ceil().max(1.0) as i32;
         let size = (WIDTH * zoom, HEIGHT * zoom);
         if track.panel.as_ref().is_none_or(|p| p.zoom != zoom || p.drawn.elapsed() >= REFRESH) {
-            let image = track.draw(output, zoom);
+            let image = track.draw(output, zoom, colors);
             // The same buffer again, or everything blurred would be redone.
             let old = track.panel.take().filter(|p| p.zoom == zoom);
             let mut buffer = old.map(|p| p.buffer).unwrap_or_else(|| {
@@ -382,49 +388,110 @@ impl Profiler {
 }
 
 // The panel, in logical pixels.
-const WIDTH: i32 = 268;
-const LINE: i32 = 18;
-const GRAPH: i32 = 40;
-const HEIGHT: i32 = 5 * LINE + GRAPH + 20;
+const PAD: i32 = 14;
 const BAR: i32 = 2;
+const ROOM: usize = 120;
+const WIDTH: i32 = 2 * PAD + BAR * ROOM as i32;
+const LINE: i32 = 18;
+/// Where the rows of numbers begin, and the graph ends.
+const ROWS: i32 = 62;
+const BOTTOM: i32 = ROWS + 2 * LINE + 14 + GRAPH;
+const GRAPH: i32 = 48;
+const HEIGHT: i32 = BOTTOM + 28;
+const SMALL: f32 = 11.0;
 
-const TEXT: [u8; 4] = [230, 230, 230, 255];
-const GOOD: [u8; 4] = [110, 190, 120, 255];
-const BAD: [u8; 4] = [235, 90, 80, 255];
-const LIMIT: [u8; 4] = [150, 150, 150, 255];
+/// The panel's colors, made from those of the theme.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    back: Color,
+    edge: Color,
+    text: Color,
+    faint: Color,
+    cpu: Color,
+    gpu: Color,
+    blur: Color,
+    late: Color,
+}
+
+impl Colors {
+    pub fn new(config: &Config) -> Self {
+        let (back, accent) = (config.background, config.border_focused);
+        let [r, g, b, _] = back;
+        Self {
+            back: [r, g, b, 0.93],
+            edge: mix(back, accent, 0.22),
+            text: mix(accent, [1.0; 4], 0.75),
+            faint: mix(back, accent, 0.72),
+            cpu: mix(accent, [1.0; 4], 0.35),
+            gpu: mix(back, accent, 0.55),
+            blur: mix(back, accent, 0.3),
+            late: config.border_urgent,
+        }
+    }
+}
 
 impl Track {
-    fn draw(&self, output: &str, zoom: i32) -> Vec<u8> {
-        let mut canvas = Canvas::new(WIDTH, HEIGHT, zoom, [0, 0, 0, 215]);
-        let times = |name: &str, s: Option<Summary>| match s {
-            Some(s) => format!("{name:<4}{:>5.1} MS MAX{:>5.1}", s.average, s.max),
-            None => format!("{name:<4}    -"),
-        };
-        let lines = [
-            format!("{:<12}{:>4} FPS", output.chars().take(12).collect::<String>(), self.fps()),
-            times("CPU", self.cpu()),
-            times("GPU", self.gpu()),
-            times("BLUR", self.blur()),
-            format!("LATE {} OF {}", self.late(), self.samples.len()),
-        ];
-        for (i, line) in (0..).zip(&lines) {
-            let color = if i == 4 && self.late() > 0 { BAD } else { TEXT };
-            canvas.write(8, 8 + i * LINE, line, color);
+    fn draw(&self, output: &str, zoom: i32, colors: Colors) -> Vec<u8> {
+        let Colors { back, edge, text, faint, cpu, gpu, blur, late } = colors;
+        let mut canvas = Canvas::new(WIDTH, HEIGHT, zoom);
+        canvas.fill([0, 0, WIDTH, HEIGHT], 10.0, edge);
+        canvas.fill([1, 1, WIDTH - 2, HEIGHT - 2], 9.0, back);
+
+        let (left, right) = (PAD as f32, (WIDTH - PAD) as f32);
+        let average = right - 62.0;
+        let fps = self.fps().to_string();
+        canvas.write(left, 33, &fps, 24.0, text);
+        canvas.write(left + width(&fps, 24.0) + 5.0, 33, "fps", SMALL, faint);
+        let name: String = output.chars().take(12).collect();
+        canvas.write_before(right, 21, &name, SMALL, faint);
+        canvas.write_before(average, 39, "avg", 9.0, faint);
+        canvas.write_before(right, 39, "max ms", 9.0, faint);
+
+        let rows =
+            [("CPU", self.cpu(), cpu), ("GPU", self.gpu(), gpu), ("Blur", self.blur(), blur)];
+        for (i, (name, times, color)) in (0..).zip(rows) {
+            let y = ROWS - 4 + i * LINE;
+            canvas.fill([PAD, y - 7, 7, 7], 3.5, color);
+            canvas.write(left + 14.0, y, name, SMALL, faint);
+            // The refresh is what the longest must not reach.
+            let number = |time: f64| format!("{:.1}", time.max(0.0));
+            let (mean, longest) = match &times {
+                Some(s) => (number(s.average), number(s.max)),
+                None => ("-".into(), "-".into()),
+            };
+            let slow = times.is_some_and(|s| s.max > self.refresh);
+            canvas.write_before(average, y, &mean, SMALL, text);
+            canvas.write_before(right, y, &longest, SMALL, if slow { late } else { text });
         }
-        // Each frame's CPU or GPU time, whichever is longer. The line is the
-        // time from one refresh to the next, which it should not reach.
-        let bottom = HEIGHT - 8;
+
+        // CPU and GPU time of each frame, the shorter one in front. The line
+        // is the time from one refresh to the next.
         let height = |ms: f64| {
             let part = ms / self.refresh.max(0.1) * (GRAPH as f64 * 0.75);
             (part.round() as i32).clamp(1, GRAPH)
         };
-        let room = ((WIDTH - 16) / BAR) as usize;
-        for (i, s) in (0..).zip(self.samples.iter().skip(self.samples.len().saturating_sub(room))) {
-            let ms = s.cpu.max(s.gpu.unwrap_or(0.0));
-            let color = if s.late || ms > self.refresh { BAD } else { GOOD };
-            canvas.fill(8 + i * BAR, bottom - height(ms), BAR, height(ms), color);
+        let limit = BOTTOM - height(self.refresh);
+        for x in (PAD..WIDTH - PAD).step_by(6) {
+            canvas.fill([x, limit, 3, 1], 0.0, edge);
         }
-        canvas.fill(8, bottom - height(self.refresh), WIDTH - 16, 1, LIMIT);
+        let skipped = self.samples.len().saturating_sub(ROOM);
+        // New frames come in on the right.
+        let first = WIDTH - PAD - BAR * (self.samples.len() - skipped) as i32;
+        for (i, s) in (0..).zip(self.samples.iter().skip(skipped)) {
+            let mut bars = [(s.cpu, cpu), (s.gpu.unwrap_or(0.0), gpu)];
+            bars.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (ms, color) in bars {
+                let color = if s.late || ms > self.refresh { late } else { color };
+                let h = height(ms);
+                canvas.fill([first + i * BAR, BOTTOM - h, BAR, h], 0.0, color);
+            }
+        }
+
+        let y = HEIGHT - 11;
+        canvas.write(left, y, &format!("{} frames", self.samples.len()), 10.0, faint);
+        let missed = self.late();
+        let color = if missed > 0 { late } else { faint };
+        canvas.write_before(right, y, &format!("{missed} late"), 10.0, color);
         canvas.bytes
     }
 }
@@ -471,11 +538,26 @@ mod tests {
             });
         }
         assert_eq!((track.fps(), track.late()), (100, 5));
+        let colors = Colors {
+            back: [0.0, 0.0, 0.0, 1.0],
+            edge: [0.2, 0.2, 0.2, 1.0],
+            text: [1.0; 4],
+            faint: [0.6, 0.6, 0.6, 1.0],
+            cpu: [0.0, 1.0, 0.0, 1.0],
+            gpu: [0.0, 0.0, 1.0, 1.0],
+            blur: [0.0, 1.0, 1.0, 1.0],
+            late: [1.0, 0.0, 0.0, 1.0],
+        };
         for zoom in [1, 2, 3] {
-            let image = track.draw("an-output-with-a-very-long-name", zoom);
+            let image = track.draw("an-output-with-a-very-long-name", zoom, colors);
             assert_eq!(image.len(), (WIDTH * HEIGHT * zoom * zoom * 4) as usize);
-            let has = |color: [u8; 4]| image.as_chunks().0.contains(&color);
-            assert!(has(TEXT) && has(GOOD) && has(BAD) && has(LIMIT));
+            let has = |c: Color| image.as_chunks().0.contains(&c.map(|v| (v * 255.0) as u8));
+            assert!(has(colors.cpu) && has(colors.gpu) && has(colors.blur) && has(colors.late));
+            assert!(has(colors.back) && has(colors.edge));
+            assert_eq!(image[3], 0, "the corners are round");
+        }
+        if let Some(path) = std::env::var_os("PANEL_IMAGE") {
+            std::fs::write(path, track.draw("eDP-1", 2, colors)).unwrap();
         }
     }
 }

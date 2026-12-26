@@ -17,23 +17,31 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 
-use crate::{canvas::Canvas, state::State};
+use crate::{
+    canvas::{Canvas, width},
+    state::State,
+};
 
-const LINES: [&str; 3] = ["QUIT LAIKAWM?", "ALL PROGRAMS WILL CLOSE", "ENTER QUITS  ESC CANCELS"];
-const WIDTH: i32 = 12 * 24 + 48;
-const HEIGHT: i32 = 112;
+const LINES: [(&str, f32); 3] = [
+    ("Quit laikawm?", 17.0),
+    ("All programs will close", 12.0),
+    ("Enter quits, Esc cancels", 12.0),
+];
+const WIDTH: i32 = 280;
+const HEIGHT: i32 = 116;
 
 /// The picture, by how many pixels a logical one has.
 #[derive(Default)]
 pub struct Prompt(HashMap<i32, MemoryRenderBuffer>);
 
 fn draw(zoom: i32) -> Vec<u8> {
-    let mut canvas = Canvas::new(WIDTH, HEIGHT, zoom, [150, 150, 150, 255]);
-    canvas.fill(2, 2, WIDTH - 4, HEIGHT - 4, [16, 16, 16, 255]);
-    for (text, y) in LINES.iter().zip([20, 48, 76]) {
-        // The gap after the last letter does not count.
-        let x = (WIDTH - 12 * text.len() as i32 + 2) / 2;
-        canvas.write(x, y, text, [230, 230, 230, 255]);
+    let grey = |value: f32| [value, value, value, 1.0];
+    let mut canvas = Canvas::new(WIDTH, HEIGHT, zoom);
+    canvas.fill([0, 0, WIDTH, HEIGHT], 12.0, grey(0.25));
+    canvas.fill([1, 1, WIDTH - 2, HEIGHT - 2], 11.0, grey(0.045));
+    for (i, ((text, size), y)) in LINES.iter().zip([40, 66, 90]).enumerate() {
+        let x = (WIDTH as f32 - width(text, *size)) / 2.0;
+        canvas.write(x, y, text, *size, grey(if i == 0 { 0.95 } else { 0.62 }));
     }
     canvas.bytes
 }
@@ -89,7 +97,9 @@ mod tests {
 
     #[test]
     fn text_fits() {
-        assert!(LINES.iter().all(|l| 12 * l.len() as i32 <= WIDTH - 24));
+        assert!(
+            LINES.iter().all(|(l, size)| (50.0..WIDTH as f32 - 24.0).contains(&width(l, *size)))
+        );
         assert_eq!(draw(2).len(), (WIDTH * HEIGHT * 16) as usize);
     }
 }

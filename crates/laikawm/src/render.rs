@@ -24,6 +24,7 @@ use crate::{
     animation::{Drawn, Piece},
     blur::{Backdrop, Live},
     effects::{Content, FILL, Picture, Styled, texture_size},
+    profiler::Colors,
     state::{State, content_in, tab_rects_in, toplevel_surface},
 };
 
@@ -394,7 +395,9 @@ impl State {
         }
         if let Some(profiler) = &mut self.profiler {
             let name = screen.output.name();
-            all.extend(profiler.panel(renderer, &name, pixels, scale.x).map(Element::from));
+            let colors = Colors::new(style);
+            let panel = profiler.panel(renderer, &name, pixels, scale.x, colors);
+            all.extend(panel.map(Element::from));
         }
         // Launchers and menus of bars go above everything windows show.
         all.append(&mut popups);

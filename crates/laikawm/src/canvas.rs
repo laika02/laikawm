@@ -1,4 +1,14 @@
-//! Rectangles and simple text, for what the compositor itself has to say.
+//! Rounded boxes and text, for what the compositor itself has to say.
+
+use std::sync::LazyLock;
+
+use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont, point};
+use wm_config::Color;
+
+/// JetBrains Mono, printable ASCII only. Licence: `assets/JetBrainsMono-OFL.txt`.
+static FONT: LazyLock<Option<FontRef<'static>>> = LazyLock::new(|| {
+    FontRef::try_from_slice(include_bytes!("../assets/JetBrainsMono-Medium-ascii.ttf")).ok()
+});
 
 /// RGBA pixels with premultiplied alpha. Coordinates are logical.
 pub struct Canvas {
@@ -8,76 +18,103 @@ pub struct Canvas {
     zoom: i32,
 }
 
+/// Between two colors.
+pub fn mix(a: Color, b: Color, at: f32) -> Color {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * at)
+}
+
+fn font(size: f32) -> Option<(&'static FontRef<'static>, PxScale)> {
+    let font = FONT.as_ref()?;
+    // The library wants the height of a line, not of the letters' square.
+    let line = font.height_unscaled() / font.units_per_em()?;
+    Some((font, PxScale::from(size * line)))
+}
+
+/// How wide a text is, in logical pixels.
+pub fn width(text: &str, size: f32) -> f32 {
+    let Some((font, scale)) = font(size) else { return 0.0 };
+    let font = font.as_scaled(scale);
+    text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum()
+}
+
 impl Canvas {
-    pub fn new(width: i32, height: i32, zoom: i32, color: [u8; 4]) -> Self {
-        let bytes = color.repeat((width * height * zoom * zoom) as usize);
+    /// A transparent one.
+    pub fn new(width: i32, height: i32, zoom: i32) -> Self {
+        let bytes = vec![0; (width * height * zoom * zoom * 4) as usize];
         Self { bytes, width, height, zoom }
     }
 
-    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
-        let (z, width) = (self.zoom, self.width);
-        for row in y.max(0) * z..(y + h).min(self.height) * z {
-            let at = |x: i32| ((row * width * z + x.clamp(0, width) * z) * 4) as usize;
-            for pixel in self.bytes[at(x)..at(x + w)].as_chunks_mut().0 {
-                *pixel = color;
+    /// Replaces a pixel, as far as `cover` says. The color is not
+    /// premultiplied.
+    fn put(&mut self, x: i32, y: i32, color: Color, cover: f32) {
+        let (w, h) = (self.width * self.zoom, self.height * self.zoom);
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return;
+        }
+        let at = ((y * w + x) * 4) as usize;
+        let [r, g, b, a] = color;
+        for (byte, new) in self.bytes[at..at + 4].iter_mut().zip([r * a, g * a, b * a, a]) {
+            let old = *byte as f32;
+            *byte = (old + (new * 255.0 - old) * cover.clamp(0.0, 1.0)).round() as u8;
+        }
+    }
+
+    /// Replaces part of a row of pixels.
+    fn span(&mut self, y: i32, from: i32, to: i32, color: Color) {
+        let (w, h) = (self.width * self.zoom, self.height * self.zoom);
+        let (from, to) = (from.clamp(0, w), to.clamp(0, w));
+        if from >= to || !(0..h).contains(&y) {
+            return;
+        }
+        let [r, g, b, a] = color;
+        let new = [r * a, g * a, b * a, a].map(|v| (v * 255.0).round() as u8);
+        let at = |x: i32| ((y * w + x) * 4) as usize;
+        self.bytes[at(from)..at(to)].as_chunks_mut().0.fill(new);
+    }
+
+    /// A box with round corners.
+    pub fn fill(&mut self, [x, y, w, h]: [i32; 4], radius: f32, color: Color) {
+        let z = self.zoom;
+        let (x, y, w, h) = (x * z, y * z, w * z, h * z);
+        let r = (radius * z as f32).min(w as f32 / 2.0).min(h as f32 / 2.0);
+        // Only the corners need a closer look.
+        let corner = r.ceil() as i32;
+        for row in 0..h {
+            if (corner..h - corner).contains(&row) {
+                self.span(y + row, x, x + w, color);
+                continue;
+            }
+            self.span(y + row, x + corner, x + w - corner, color);
+            for column in (0..corner).chain((w - corner).max(corner)..w) {
+                let from_corner = |at: i32, length: i32| {
+                    let edge = (at as f32 + 0.5).min(length as f32 - at as f32 - 0.5);
+                    (r - edge).max(0.0)
+                };
+                let distance = from_corner(column, w).hypot(from_corner(row, h));
+                self.put(x + column, y + row, color, r - distance + 0.5);
             }
         }
     }
 
-    /// Letters are 10 by 14, and 12 apart.
-    pub fn write(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) {
-        for (i, c) in (0..).zip(text.chars()) {
-            for (column, bits) in (0..).zip(glyph(c)) {
-                for row in (0..7).filter(|row| bits >> row & 1 == 1) {
-                    self.fill(x + 12 * i + 2 * column, y + 2 * row, 2, 2, color);
-                }
-            }
+    /// Text that starts at `x`, standing on the line `y`.
+    pub fn write(&mut self, x: f32, y: i32, text: &str, size: f32, color: Color) {
+        let z = self.zoom as f32;
+        let Some((font, scale)) = font(size * z) else { return };
+        let mut at = x * z;
+        for c in text.chars() {
+            let id = font.glyph_id(c);
+            let glyph: Glyph = id.with_scale_and_position(scale, point(at, y as f32 * z));
+            at += font.as_scaled(scale).h_advance(id);
+            let Some(outline) = font.outline_glyph(glyph) else { continue };
+            let corner = outline.px_bounds().min;
+            outline.draw(|dx, dy, cover| {
+                self.put(corner.x as i32 + dx as i32, corner.y as i32 + dy as i32, color, cover);
+            });
         }
     }
-}
 
-/// Columns of a 5 by 7 letter, from the left; the lowest bit is on top.
-fn glyph(c: char) -> [u8; 5] {
-    match c.to_ascii_uppercase() {
-        '0' => [0x3e, 0x51, 0x49, 0x45, 0x3e],
-        '1' => [0x00, 0x42, 0x7f, 0x40, 0x00],
-        '2' => [0x42, 0x61, 0x51, 0x49, 0x46],
-        '3' => [0x21, 0x41, 0x45, 0x4b, 0x31],
-        '4' => [0x18, 0x14, 0x12, 0x7f, 0x10],
-        '5' => [0x27, 0x45, 0x45, 0x45, 0x39],
-        '6' => [0x3c, 0x4a, 0x49, 0x49, 0x30],
-        '7' => [0x01, 0x71, 0x09, 0x05, 0x03],
-        '8' => [0x36, 0x49, 0x49, 0x49, 0x36],
-        '9' => [0x06, 0x49, 0x49, 0x29, 0x1e],
-        'A' => [0x7e, 0x11, 0x11, 0x11, 0x7e],
-        'B' => [0x7f, 0x49, 0x49, 0x49, 0x36],
-        'C' => [0x3e, 0x41, 0x41, 0x41, 0x22],
-        'D' => [0x7f, 0x41, 0x41, 0x22, 0x1c],
-        'E' => [0x7f, 0x49, 0x49, 0x49, 0x41],
-        'F' => [0x7f, 0x09, 0x09, 0x09, 0x01],
-        'G' => [0x3e, 0x41, 0x49, 0x49, 0x7a],
-        'H' => [0x7f, 0x08, 0x08, 0x08, 0x7f],
-        'I' => [0x00, 0x41, 0x7f, 0x41, 0x00],
-        'J' => [0x20, 0x40, 0x41, 0x3f, 0x01],
-        'K' => [0x7f, 0x08, 0x14, 0x22, 0x41],
-        'L' => [0x7f, 0x40, 0x40, 0x40, 0x40],
-        'M' => [0x7f, 0x02, 0x0c, 0x02, 0x7f],
-        'N' => [0x7f, 0x04, 0x08, 0x10, 0x7f],
-        'O' => [0x3e, 0x41, 0x41, 0x41, 0x3e],
-        'P' => [0x7f, 0x09, 0x09, 0x09, 0x06],
-        'Q' => [0x3e, 0x41, 0x51, 0x21, 0x5e],
-        'R' => [0x7f, 0x09, 0x19, 0x29, 0x46],
-        'S' => [0x46, 0x49, 0x49, 0x49, 0x31],
-        'T' => [0x01, 0x01, 0x7f, 0x01, 0x01],
-        'U' => [0x3f, 0x40, 0x40, 0x40, 0x3f],
-        'V' => [0x1f, 0x20, 0x40, 0x20, 0x1f],
-        'W' => [0x3f, 0x40, 0x38, 0x40, 0x3f],
-        'X' => [0x63, 0x14, 0x08, 0x14, 0x63],
-        'Y' => [0x07, 0x08, 0x70, 0x08, 0x07],
-        'Z' => [0x61, 0x51, 0x49, 0x45, 0x43],
-        '-' => [0x08, 0x08, 0x08, 0x08, 0x08],
-        '?' => [0x02, 0x01, 0x51, 0x09, 0x06],
-        '.' => [0x00, 0x60, 0x60, 0x00, 0x00],
-        _ => [0; 5],
+    /// Text that ends at `x`.
+    pub fn write_before(&mut self, x: f32, y: i32, text: &str, size: f32, color: Color) {
+        self.write(x - width(text, size), y, text, size, color);
     }
 }
