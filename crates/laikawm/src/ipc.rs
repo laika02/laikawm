@@ -77,6 +77,12 @@ struct NestedParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PowerParams {
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CloseParams {
     window_id: Option<WindowId>,
 }
@@ -130,6 +136,10 @@ impl State {
     /// Tells subscribers what changed since the last call. Runs once per
     /// event-loop iteration, so they only ever see settled states.
     pub fn publish_events(&mut self) {
+        // What happens behind the lock is told once it is open again.
+        if self.lock.is_active() {
+            return;
+        }
         if !std::mem::take(&mut self.events_dirty) || self.subscribers.is_empty() {
             return;
         }
@@ -221,11 +231,15 @@ impl State {
     fn answer(&mut self, line: &[u8], stream: &UnixStream) -> Option<String> {
         match wm_ipc::parse_request(line) {
             Ok(request) => {
-                let result = if request.method == "events.subscribe" {
-                    self.subscribe(stream)
-                } else {
-                    self.dispatch(&request.method, request.params)
-                };
+                let harmless = ["system.version", "outputs.power"];
+                let result =
+                    if self.lock.is_active() && !harmless.contains(&request.method.as_str()) {
+                        Err(RpcError::failed("the session is locked"))
+                    } else if request.method == "events.subscribe" {
+                        self.subscribe(stream)
+                    } else {
+                        self.dispatch(&request.method, request.params)
+                    };
                 request.id.map(|id| wm_ipc::response(&id, result))
             }
             Err((id, error)) => Some(wm_ipc::response(&id, Err(error))),
@@ -240,6 +254,12 @@ impl State {
             })),
             "system.quit" => {
                 self.quit();
+                Ok(json!({ "outcome": "changed" }))
+            }
+            "outputs.power" => {
+                let params: PowerParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                self.power_outputs(params.on);
                 Ok(json!({ "outcome": "changed" }))
             }
             "state.get" => Ok(self.snapshot()),
@@ -295,6 +315,7 @@ impl State {
                     "workspace": self.model.workspace_of(*id),
                     "focused": focused == Some(*id),
                     "visible": m.visible,
+                    "urgent": self.urgent.contains(id),
                     "sticky": self.model.is_sticky(*id),
                     "scratchpad": self.model.is_in_scratchpad(*id),
                     // Windows sharing its tile, itself included.
@@ -330,7 +351,11 @@ impl State {
                     // Global logical pixels; `usable` leaves out bars.
                     "rect": o.rect,
                     "usable": o.usable,
-                    "mode": mode.map(|m| json!({ "w": m.size.w, "h": m.size.h })),
+                    "mode": mode.map(|m| {
+                        json!({ "w": m.size.w, "h": m.size.h, "refresh": m.refresh as f64 / 1000.0 })
+                    }),
+                    "make": output.map(|o| o.physical_properties().make),
+                    "model": output.map(|o| o.physical_properties().model),
                     "scale": output.map(|o| o.current_scale().fractional_scale()),
                 })
             })

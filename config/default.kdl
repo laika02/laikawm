@@ -18,6 +18,16 @@ appearance {
         width 2
         focused "#89aabb"
         unfocused "#353c46"
+        // A window that asked for attention.
+        urgent "#e0af68"
+    }
+    corner-radius 0
+    // Darkens windows without focus, from 0 to 1.
+    dim-inactive 0
+    shadow {
+        radius 0
+        focused "#00000080"
+        unfocused "#00000050"
     }
     // The strip on top of tiles that hold several tabs.
     tabs {
@@ -44,9 +54,55 @@ input {
         repeat-delay 400
         repeat-rate 30
     }
+    // Also: tap-drag, middle-emulation, left-handed, accel-speed (-1 to 1)
+    // and accel-profile ("flat" or "adaptive"). What you leave out keeps the
+    // device's own default.
+    touchpad {
+        tap #true
+    }
+    // The same settings, except those about tapping and typing.
+    mouse {
+    }
+}
+
+// Every display works without being mentioned here.
+// output "eDP-1" {
+//     mode "1920x1080@60"
+//     scale 1.5
+//     position 0 0
+//     rotation 0
+//     vrr #false
+//     enabled #true
+// }
+
+// X11 programs, through xwayland-satellite if it is installed.
+xwayland #true
+
+// cursor {
+//     theme "Adwaita"
+//     size 24
+// }
+
+// environment {
+//     QT_QPA_PLATFORM "wayland"
+// }
+
+// lid-close { exec "swaylock" "-f"; }
+
+gestures {
+    swipe-left fingers=3 { workspace-next; }
+    swipe-right fingers=3 { workspace-previous; }
 }
 
 binds {
+    // Keys with when-locked=#true work while the session is locked.
+    XF86AudioRaiseVolume repeat=#true when-locked=#true { exec "wpctl" "set-volume" "-l" "1" "@DEFAULT_AUDIO_SINK@" "5%+"; }
+    XF86AudioLowerVolume repeat=#true when-locked=#true { exec "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
+    XF86AudioMute when-locked=#true { exec "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
+    XF86AudioMicMute when-locked=#true { exec "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+    XF86MonBrightnessUp repeat=#true when-locked=#true { exec "brightnessctl" "set" "5%+"; }
+    XF86MonBrightnessDown repeat=#true when-locked=#true { exec "brightnessctl" "set" "5%-"; }
+
     Mod+Return { exec "sh" "-c" "exec ${TERMINAL:-alacritty}"; }
     Mod+Q { window-close; }
     Mod+Shift+E { quit; }
@@ -160,9 +216,12 @@ mode "tabs" {
 }
 
 // spawn-at-startup "waybar"
+// spawn-sh-at-startup "pgrep -x mako || mako"
 
 // window-rule {
 //     match app-id="^org\\.pulseaudio\\.pavucontrol$"
 //     floating #true
 //     size 900 650
+//     opacity 0.9
+//     border 0
 // }

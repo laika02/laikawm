@@ -5,21 +5,23 @@
 use std::time::Duration;
 
 use smithay::{
-    desktop::{layer_map_for_output, space::SpaceElement},
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    desktop::{layer_map_for_output, space::SpaceElement, utils::send_frames_surface_tree},
+    input::pointer::CursorImageStatus,
+    output::{Mode, Output, Scale, Subpixel},
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{
         compositor::{send_surface_state, with_states},
         fractional_scale::with_fractional_scale,
+        session_lock::LockSurface,
     },
 };
 use wm_core::{OutputId, Rect, WindowId, WindowKind};
 
-use crate::state::State;
+use crate::state::{MappedWindow, State};
 
 /// How long a withdrawn global stays valid for clients that bind it late.
 const GLOBAL_GRACE: Duration = Duration::from_secs(5);
@@ -28,9 +30,27 @@ pub struct Screen {
     pub id: OutputId,
     pub output: Output,
     global: GlobalId,
+    pub lock_surface: Option<LockSurface>,
+    /// A frame that hides the session has reached it since locking began.
+    pub shows_lock: bool,
+}
+
+/// What a display says about itself.
+pub struct Identity {
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    pub size_mm: (u32, u32),
+    pub subpixel: Subpixel,
 }
 
 impl Screen {
+    /// Its size in pixels, the way it is looked at.
+    pub fn pixels(&self) -> Size<i32, Physical> {
+        let mode = self.output.current_mode().map(|m| m.size).unwrap_or_default();
+        self.output.current_transform().transform_size(mode)
+    }
+
     /// Its rectangle in global logical coordinates.
     pub fn rect(&self) -> Rect {
         let (at, size) = (self.output.current_location(), self.size());
@@ -39,8 +59,7 @@ impl Screen {
 
     fn size(&self) -> (i32, i32) {
         let scale = self.output.current_scale().fractional_scale();
-        let mode = self.output.current_mode().map(|m| m.size).unwrap_or_default();
-        let size = mode.to_f64().to_logical(scale).to_i32_floor::<i32>();
+        let size = self.pixels().to_f64().to_logical(scale).to_i32_floor::<i32>();
         (size.w.max(1), size.h.max(1))
     }
 }
@@ -67,35 +86,43 @@ impl State {
         first.into_iter().chain(rest)
     }
 
-    pub fn connect_output(&mut self, name: &str, mode: Mode, scale: f64, at: (i32, i32)) {
-        let output = Output::new(
-            name.into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "laikawm".into(),
-                model: "nested".into(),
-                serial_number: "Unknown".into(),
-            },
-        );
-        let state = (Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)));
+    pub fn connect_output(
+        &mut self,
+        name: &str,
+        identity: Identity,
+        mode: Mode,
+        scale: f64,
+        transform: Transform,
+        at: (i32, i32),
+    ) {
+        let output = Output::new(name.into(), identity.properties());
+        let state = (Some(mode), Some(transform), Some(Scale::Fractional(scale)));
         output.change_current_state(state.0, state.1, state.2, Some(at.into()));
         output.set_preferred(mode);
         let global = output.create_global::<State>(&self.display_handle);
-        let mut screen = Screen { id: OutputId(0), output, global };
+        let mut screen =
+            Screen { id: OutputId(0), output, global, lock_surface: None, shows_lock: false };
         screen.id = self.model.add_output(name, screen.rect());
         tracing::info!(name, "output connected");
         self.screens.push(screen);
     }
 
-    /// Changes an output's mode, scale or position.
-    pub fn configure_output(&mut self, id: OutputId, mode: Mode, scale: f64, at: (i32, i32)) {
+    /// Changes an output's mode, scale, rotation or position.
+    pub fn configure_output(
+        &mut self,
+        id: OutputId,
+        mode: Mode,
+        scale: f64,
+        transform: Transform,
+        at: (i32, i32),
+    ) {
         let Some(screen) = self.screens.iter().find(|s| s.id == id) else {
             return;
         };
         let scale = Some(Scale::Fractional(scale));
-        screen.output.change_current_state(Some(mode), None, scale, Some(at.into()));
+        screen.output.change_current_state(Some(mode), Some(transform), scale, Some(at.into()));
         screen.output.set_preferred(mode);
+        screen.configure_lock_surface();
         let rect = screen.rect();
         self.model.set_output_rect(id, rect);
     }
@@ -151,6 +178,27 @@ impl State {
         }
         self.layers_changed();
         self.sync();
+        // The pointer must not be left where a screen used to be.
+        let at = self.seat.get_pointer().map(|p| p.current_location());
+        if at.is_some_and(|at| self.screen_at(at).is_none()) {
+            self.center_pointer();
+        }
+    }
+
+    /// Puts the pointer in the middle of the focused screen.
+    pub fn center_pointer(&mut self) {
+        let center = self.screens_by_focus().next().map(|s| s.rect().center());
+        if let (Some((x, y)), Some(pointer)) = (center, self.seat.get_pointer()) {
+            pointer.set_location((x as f64, y as f64).into());
+            self.refresh_pointer_focus();
+            self.queue_redraw();
+        }
+    }
+
+    /// The scale a window is drawn at.
+    pub fn window_scale(&self, mapped: &MappedWindow) -> f64 {
+        let screen = self.screen(mapped.output).or(self.screens.first());
+        screen.map_or(1.0, |s| s.output.current_scale().fractional_scale())
     }
 
     /// Tells a window's surfaces which outputs they are visible on.
@@ -186,6 +234,9 @@ impl State {
     /// Windows to draw on an output, bottom to top: its own, then floating
     /// ones that reach over from others, unless something is fullscreen.
     pub fn stack_on(&self, screen: &Screen) -> Vec<WindowId> {
+        if self.lock.is_active() {
+            return Vec::new();
+        }
         let find = |id: &WindowId| self.windows.get(id);
         let own = |id: &&WindowId| find(id).is_some_and(|m| m.output == screen.id);
         let mut stack: Vec<_> = self.stack.iter().filter(own).copied().collect();
@@ -210,11 +261,27 @@ impl State {
     }
 
     /// Answers the frame callbacks of everything visible on an output.
-    pub fn send_frames(&self) {
-        let now = self.start.elapsed();
+    pub fn send_frames(&self, id: OutputId) {
+        let now = Duration::from(self.clock.now());
         let pace = Some(Duration::ZERO);
-        for screen in &self.screens {
-            let output = &screen.output;
+        let Some(screen) = self.screen(id) else { return };
+        let output = &screen.output;
+        let answer = |surface: &WlSurface| {
+            send_frames_surface_tree(surface, output, now, pace, |_, _| Some(output.clone()));
+        };
+        if let CursorImageStatus::Surface(surface) = &self.cursor {
+            answer(surface);
+        }
+        if let Some(icon) = &self.dnd_icon {
+            answer(icon);
+        }
+        if self.lock.is_active() {
+            if let Some(surface) = screen.live_lock_surface() {
+                answer(surface);
+            }
+            return;
+        }
+        {
             let (above, below) = self.shown_layers(screen.id);
             let map = layer_map_for_output(output);
             for layer in above.iter().chain(below).flat_map(|l| map.layers_on(*l)) {

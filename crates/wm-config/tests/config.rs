@@ -44,6 +44,40 @@ fn settings_default_but_bindings_do_not() {
 }
 
 #[test]
+fn hardware_settings() {
+    let dir = Dir::new("hardware");
+    let config = dir
+        .load(
+            r#"
+            output "eDP-1" { scale 2; position 1920 0; mode "3840x2400@60.004"; rotation 90; }
+            output "DP-1" { enabled #false; }
+            input { touchpad { disable-while-typing #false; accel-speed -0.5; }; }
+            gestures { swipe-left fingers=3 { workspace-next; }; }
+            lid-close { exec-sh "swaylock -f"; }
+            binds { XF86AudioMute when-locked=#true { power-outputs "off"; }; }
+            environment { A "b c"; }
+            window-rule { match app-id="x"; opacity 0.5; border 0; sticky #true; }
+            "#,
+        )
+        .unwrap();
+    let [edp, dp] = &config.outputs[..] else { panic!("{:?}", config.outputs) };
+    assert_eq!((edp.scale, edp.position, edp.rotation), (Some(2.0), Some((1920, 0)), 90));
+    assert_eq!(edp.mode, Some((3840, 2400, Some(60.004))));
+    assert!(edp.enabled && !dp.enabled);
+    assert_eq!(config.touchpad.disable_while_typing, Some(false));
+    assert_eq!(config.touchpad.accel_speed, Some(-0.5));
+    assert_eq!(config.touchpad.tap, None, "blocks replace the default ones");
+    let swipe = &config.triggers[&Trigger::Swipe(3, wm_core::Direction::Left)];
+    assert_eq!(swipe.actions, [Action::Command(Command::NextWorkspace {})]);
+    assert!(!swipe.when_locked && config.triggers[&Trigger::LidClose].when_locked);
+    let mute = &config.binds[&Key::parse("XF86AudioMute").unwrap()];
+    assert!(mute.when_locked && mute.actions == [Action::PowerOutputs(false)]);
+    assert_eq!(config.environment, [("A".to_string(), "b c".to_string())]);
+    let rules = config.rules_for("x", "");
+    assert_eq!((rules.opacity, rules.border, rules.sticky), (Some(0.5), Some(0), Some(true)));
+}
+
+#[test]
 fn errors_name_the_place() {
     let dir = Dir::new("errors");
     for (text, line, column, message) in [
@@ -58,6 +92,9 @@ fn errors_name_the_place() {
         ("binds { A { enter-mode \"x\"; }; }", 1, 1, "no such mode"),
         ("window-rule { match app-id=\"(\"; }", 1, 15, "bad pattern"),
         ("window-rule { floating #true; }", 1, 1, "at least one"),
+        ("output \"a\" { mode \"1920\"; }", 1, 14, "modes look like"),
+        ("gestures { swipe-up fingers=2 { quit; }; }", 1, 12, "fingers=3"),
+        ("input { mouse { tap #true; }; }", 1, 17, "unknown setting"),
         ("appearance { background \"red\"; }", 1, 14, "colors look like"),
         ("include \"absent.kdl\"", 1, 1, "cannot include"),
         ("include \"config.kdl\"", 1, 1, "includes itself"),

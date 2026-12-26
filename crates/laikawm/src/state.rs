@@ -1,13 +1,12 @@
 //! Compositor state, and the glue between [`Model`] and live surfaces.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     os::unix::net::UnixStream,
     path::PathBuf,
     process::{Child, Command as Process},
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -18,14 +17,18 @@ use smithay::{
             ImportDma, element::solid::SolidColorBuffer, utils::with_renderer_surface_state,
         },
     },
-    desktop::{LayerSurface, PopupManager, Window, WindowSurfaceType},
-    input::{Seat, SeatState, keyboard::Keycode, pointer::MotionEvent},
+    desktop::{
+        LayerSurface, PopupManager, Window, WindowSurfaceType, utils::under_from_surface_tree,
+    },
+    input::{
+        Seat, SeatState,
+        keyboard::Keycode,
+        pointer::{CursorImageStatus, MotionEvent},
+    },
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
-            RegistrationToken,
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
+            RegistrationToken, generic::Generic,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -34,14 +37,32 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Clock, Logical, Monotonic, Point, SERIAL_COUNTER},
     wayland::{
+        alpha_modifier::AlphaModifierState,
         compositor::{CompositorClientState, CompositorState, with_states},
+        content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
+        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState},
         fractional_scale::FractionalScaleManagerState,
+        idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
+        image_capture_source::{OutputCaptureSourceState, ToplevelCaptureSourceState},
+        image_copy_capture::ImageCopyCaptureState,
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
+        presentation::PresentationState,
+        relative_pointer::RelativePointerManagerState,
+        security_context::SecurityContextState,
+        selection::{
+            data_device::DataDeviceState, ext_data_control,
+            primary_selection::PrimarySelectionState, wlr_data_control,
+        },
+        session_lock::SessionLockManagerState,
         shell::{
             wlr_layer::WlrLayerShellState,
             xdg::{
@@ -50,8 +71,12 @@ use smithay::{
             },
         },
         shm::ShmState,
+        single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
+        xdg_activation::XdgActivationState,
     },
 };
 use wm_config::RuleEffect;
@@ -59,7 +84,19 @@ use wm_core::{
     Command, CommandError, Direction, Model, Outcome, OutputId, Rect, WindowId, WindowKind, Zoom,
 };
 
-use crate::{config::Settings, drag::Drag, ipc::Published, nested::Nested, outputs::Screen};
+use crate::{
+    backend::Backend,
+    capture::Capture,
+    config::Settings,
+    cursor::Cursors,
+    drag::Drag,
+    effects::{Frame, Shaders},
+    ipc::Published,
+    lock::Lock,
+    outputs::Screen,
+    workspaces::Watcher,
+    xwayland::XWayland,
+};
 
 /// Space between tabs, and between them and the window.
 const TAB_GAP: i32 = 2;
@@ -83,6 +120,35 @@ pub struct MappedWindow {
     pub visible: bool,
     /// Persistent buffers, so damage tracking recognises unchanged borders.
     pub border: [SolidColorBuffer; 4],
+    /// The same for rounded borders, shadows and dimming.
+    pub ring: Frame,
+    pub shadow: Frame,
+    pub shade: Frame,
+    pub look: Look,
+    /// For taskbars and for choosing what to capture.
+    pub listed: ForeignToplevelHandle,
+}
+
+/// What window rules say about a window's appearance.
+pub struct Look {
+    pub opacity: f32,
+    pub dim: bool,
+    /// Instead of the usual border width.
+    pub border: Option<i32>,
+}
+
+impl Look {
+    pub fn new(rules: &RuleEffect) -> Self {
+        Self {
+            opacity: rules.opacity.unwrap_or(1.0) as f32,
+            dim: rules.dim.unwrap_or(true),
+            border: rules.border,
+        }
+    }
+
+    fn border_for(&self, kind: WindowKind, usual: i32) -> i32 {
+        if kind == WindowKind::Fullscreen { 0 } else { self.border.unwrap_or(usual) }
+    }
 }
 
 impl MappedWindow {
@@ -118,7 +184,7 @@ pub struct UnmappedWindow {
 }
 
 pub struct State {
-    pub start: Instant,
+    pub clock: Clock<Monotonic>,
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, State>,
     loop_signal: LoopSignal,
@@ -138,10 +204,26 @@ pub struct State {
     pub preview_buffer: SolidColorBuffer,
     children: Vec<Child>,
 
-    pub backend: Nested,
+    pub backend: Backend,
     pub screens: Vec<Screen>,
-    redraw_queued: bool,
-    pub frame_timer_armed: bool,
+    /// `None` if they do not compile; windows are then drawn plainly.
+    pub shaders: Option<Shaders>,
+    pub cursors: Cursors,
+    pub cursor: CursorImageStatus,
+    /// What drag and drop shows at the pointer.
+    pub dnd_icon: Option<WlSurface>,
+
+    pub lock: Lock,
+    /// Windows that asked for attention.
+    pub urgent: HashSet<WindowId>,
+    pub idle_inhibitors: Vec<WlSurface>,
+    pub captures: Vec<Capture>,
+    pub workspace_watchers: Vec<Watcher>,
+    pub xwayland: Option<XWayland>,
+    /// Fingers and distance of the touchpad swipe under way.
+    pub swipe: Option<(u32, Point<f64, Logical>)>,
+    /// A virtual keyboard has replaced the configured keymap.
+    pub foreign_keymap: bool,
 
     pub settings: Settings,
     /// The active binding mode; `None` is the normal one.
@@ -165,6 +247,16 @@ pub struct State {
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub wlr_data_control_state: wlr_data_control::DataControlState,
+    pub ext_data_control_state: ext_data_control::DataControlState,
+    pub session_lock_state: SessionLockManagerState,
+    pub idle_notifier: IdleNotifierState<State>,
+    pub activation_state: XdgActivationState,
+    pub output_capture_state: OutputCaptureSourceState,
+    pub toplevel_capture_state: ToplevelCaptureSourceState,
+    pub copy_capture_state: ImageCopyCaptureState,
+    pub foreign_toplevel_state: ForeignToplevelListState,
+    pub syncobj_state: Option<DrmSyncobjState>,
     pub popups: PopupManager,
     pub seat: Seat<State>,
 }
@@ -173,15 +265,15 @@ impl State {
     pub fn new(
         event_loop: &EventLoop<'static, State>,
         display: Display<State>,
-        mut backend: Nested,
+        mut backend: Backend,
         settings: Settings,
     ) -> Result<Self> {
         let dh = display.handle();
         let handle = event_loop.handle();
 
         let mut dmabuf_state = DmabufState::new();
-        let formats = backend.window.renderer().dmabuf_formats();
-        let node = EGLDevice::device_for_display(backend.window.renderer().egl_context().display())
+        let formats = backend.renderer().dmabuf_formats();
+        let node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
             .ok()
             .and_then(|device| device.try_get_render_node().ok().flatten());
         // Mesa clients need the render node from v4 feedback; with plain v3
@@ -216,6 +308,29 @@ impl State {
         FractionalScaleManagerState::new::<State>(&dh);
         ViewporterState::new::<State>(&dh);
         CursorShapeManagerState::new::<State>(&dh);
+        SinglePixelBufferState::new::<State>(&dh);
+        AlphaModifierState::new::<State>(&dh);
+        ContentTypeState::new::<State>(&dh);
+        RelativePointerManagerState::new::<State>(&dh);
+        PointerConstraintsState::new::<State>(&dh);
+        PointerGesturesState::new::<State>(&dh);
+        IdleInhibitManagerState::new::<State>(&dh);
+        TextInputManagerState::new::<State>(&dh);
+        InputMethodManagerState::new::<State, _>(&dh, ClientState::is_trusted);
+        VirtualKeyboardManagerState::new::<State, _>(&dh, ClientState::is_trusted);
+        SecurityContextState::new::<State, _>(&dh, ClientState::is_trusted);
+        crate::workspaces::announce(&dh);
+        let clock = Clock::<Monotonic>::new();
+        PresentationState::new::<State>(&dh, clock.id() as u32);
+        let primary_selection_state = PrimarySelectionState::new::<State>(&dh);
+        let syncobj_state = backend.native().map(|native| native.drm_fd()).and_then(|fd| {
+            supports_syncobj_eventfd(&fd).then(|| DrmSyncobjState::new::<State>(&dh, fd))
+        });
+        let shaders = Shaders::new(backend.renderer())
+            .inspect_err(|e| tracing::warn!("no rounded corners or shadows: {e}"))
+            .ok();
+        let config = &settings.current;
+        let cursors = Cursors::new(config.cursor_theme.as_deref(), config.cursor_size);
 
         let socket = ListeningSocketSource::new_auto().context("wayland socket")?;
         let socket_name = socket.socket_name().to_os_string();
@@ -241,7 +356,8 @@ impl State {
         let ipc_path = crate::ipc::listen(&handle, &socket_name)?;
 
         let mut state = Self {
-            start: Instant::now(),
+            clock,
+            idle_notifier: IdleNotifierState::new(&dh, handle.clone()),
             loop_handle: handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
@@ -257,8 +373,18 @@ impl State {
             children: Vec::new(),
             backend,
             screens: Vec::new(),
-            redraw_queued: false,
-            frame_timer_armed: false,
+            shaders,
+            cursors,
+            cursor: CursorImageStatus::default_named(),
+            dnd_icon: None,
+            lock: Lock::Open,
+            urgent: HashSet::new(),
+            idle_inhibitors: Vec::new(),
+            captures: Vec::new(),
+            workspace_watchers: Vec::new(),
+            xwayland: None,
+            swipe: None,
+            foreign_keymap: false,
             settings,
             mode: None,
             repeating: None,
@@ -269,23 +395,77 @@ impl State {
             swallowed_keys: Vec::new(),
             compositor_state: CompositorState::new_v6::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
-            layer_shell_state: WlrLayerShellState::new::<State>(&dh),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<State, _>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            wlr_data_control_state: wlr_data_control::DataControlState::new::<State, _>(
+                &dh,
+                Some(&primary_selection_state),
+                ClientState::is_trusted,
+            ),
+            ext_data_control_state: ext_data_control::DataControlState::new::<State, _>(
+                &dh,
+                Some(&primary_selection_state),
+                ClientState::is_trusted,
+            ),
+            session_lock_state: SessionLockManagerState::new::<State, _>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            activation_state: XdgActivationState::new::<State>(&dh),
+            output_capture_state: OutputCaptureSourceState::new_with_filter::<State, _>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            toplevel_capture_state: ToplevelCaptureSourceState::new_with_filter::<State, _>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            copy_capture_state: ImageCopyCaptureState::new_with_filter::<State, _>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            foreign_toplevel_state: ForeignToplevelListState::new_with_filter::<State>(
+                &dh,
+                ClientState::is_trusted,
+            ),
+            syncobj_state,
             shm_state: ShmState::new::<State>(&dh, []),
             dmabuf_state,
             seat_state,
             data_device_state: DataDeviceState::new::<State>(&dh),
-            primary_selection_state: PrimarySelectionState::new::<State>(&dh),
+            primary_selection_state,
             popups: PopupManager::default(),
             seat,
             display_handle: dh,
         };
         state.model.set_cross_outputs(state.settings.current.focus_crosses_outputs);
-        state.arrange_nested_outputs();
+        if state.backend.is_native() {
+            state.scan_outputs();
+            state.center_pointer();
+        } else {
+            state.arrange_nested_outputs();
+        }
         Ok(state)
     }
 
     pub fn quit(&self) {
         self.loop_signal.stop();
+    }
+
+    /// Runs after every batch of events.
+    pub fn after_events(&mut self) {
+        self.draw_monitors();
+        self.confirm_lock();
+        if self.events_dirty {
+            self.update_workspace_watchers();
+        }
+        self.publish_events();
+        // Replies and events queued by any handler go out here.
+        if let Err(e) = self.display_handle.flush_clients() {
+            tracing::warn!("flushing clients: {e}");
+        }
     }
 
     // --- model <-> surfaces ------------------------------------------------
@@ -307,13 +487,16 @@ impl State {
         let border = self.settings.current.border_width;
         let tab_bar = self.settings.current.tab_bar_height;
         let focused = self.model.focused();
+        if let Some(id) = focused {
+            self.urgent.remove(&id);
+        }
 
         for (id, mapped) in &mut self.windows {
             let place = placements.iter().find(|p| p.window_id == *id);
             if let Some(place) = place {
                 (mapped.rect, mapped.kind) = (place.rect, place.kind);
                 mapped.output = place.output_id;
-                mapped.border_width = border_for(place.kind, border);
+                mapped.border_width = mapped.look.border_for(place.kind, border);
                 let tabs = self.model.tabs_of(*id).filter(|_| place.kind == WindowKind::Tiled);
                 mapped.tabs = tabs.map(|t| t.windows.clone()).unwrap_or_default();
                 mapped.tab_bar = if mapped.tabs.is_empty() { 0 } else { tab_bar };
@@ -328,6 +511,7 @@ impl State {
         }
 
         self.update_window_outputs();
+        self.update_idle_inhibition();
 
         // A tile may be carried to another workspace; nothing else survives
         // its window going out of sight.
@@ -423,7 +607,8 @@ impl State {
                 trial.set_zoom(id, zoom);
             }
             if let Some(place) = trial.placement(id) {
-                let border = border_for(place.kind, self.settings.current.border_width);
+                let usual = self.settings.current.border_width;
+                let border = Look::new(&rules).border_for(place.kind, usual);
                 let c = place.rect.inset(border);
                 set_pending(toplevel, Some((c.w, c.h)), place.kind);
             }
@@ -435,7 +620,7 @@ impl State {
         window.on_commit();
         let rules = window.toplevel().map(|t| self.rules_for(t)).unwrap_or_default();
         let zoom = zoom.or(zoom_of(&rules));
-        let border = 2 * self.settings.current.border_width;
+        let border = 2 * rules.border.unwrap_or(self.settings.current.border_width);
         let dialog =
             window.toplevel().filter(|t| rules.floating.unwrap_or_else(|| wants_floating(t)));
         let id = if let Some(toplevel) = dialog {
@@ -452,7 +637,15 @@ impl State {
         if zoom.is_some() && self.model.focused() == Some(id) {
             self.model.set_zoom(id, zoom);
         }
+        if rules.sticky == Some(true) {
+            self.model.set_sticky(id, true);
+        }
         tracing::info!(id = id.0, "window mapped");
+        let (app_id, title) = window.toplevel().map(identity).unwrap_or_default();
+        let listed = self
+            .foreign_toplevel_state
+            .new_toplevel::<State>(title.unwrap_or_default(), app_id.unwrap_or_default());
+        listed.user_data().insert_if_missing(|| id);
         let mapped = MappedWindow {
             window,
             rect: Rect::default(),
@@ -465,9 +658,39 @@ impl State {
             anchor: Vec::new(),
             visible: false,
             border: Default::default(),
+            ring: Frame::default(),
+            shadow: Frame::default(),
+            shade: Frame::default(),
+            look: Look::new(&rules),
+            listed,
         };
         self.windows.insert(id, mapped);
         self.sync();
+    }
+
+    /// Looks up the rules again after they may have changed. Only what can
+    /// be seen changes; windows stay where they are.
+    pub fn refresh_looks(&mut self) {
+        let look = |m: &MappedWindow| m.window.toplevel().map(|t| Look::new(&self.rules_for(t)));
+        let looks: Vec<_> =
+            self.windows.iter().filter_map(|(id, m)| Some((*id, look(m)?))).collect();
+        for (id, look) in looks {
+            if let Some(mapped) = self.windows.get_mut(&id) {
+                mapped.look = look;
+            }
+        }
+    }
+
+    /// Passes a changed title or app id on to taskbars.
+    pub fn identity_changed(&mut self, toplevel: &ToplevelSurface) {
+        self.events_dirty = true;
+        let id = self.window_id(toplevel.wl_surface());
+        if let Some(mapped) = id.and_then(|id| self.windows.get(&id)) {
+            let (app_id, title) = identity(toplevel);
+            mapped.listed.send_title(&title.unwrap_or_default());
+            mapped.listed.send_app_id(&app_id.unwrap_or_default());
+            mapped.listed.send_done();
+        }
     }
 
     fn rules_for(&self, toplevel: &ToplevelSurface) -> RuleEffect {
@@ -526,6 +749,8 @@ impl State {
     fn unmap(&mut self, id: WindowId) -> Option<MappedWindow> {
         let mapped = self.windows.remove(&id)?;
         self.model.remove_window(id);
+        self.urgent.remove(&id);
+        self.foreign_toplevel_state.remove_toplevel(&mapped.listed);
         if self.drag.as_ref().is_some_and(|d| d.window == id) {
             self.cancel_drag();
         }
@@ -539,6 +764,15 @@ impl State {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.lock.is_active() {
+            let screen = self.screen_at(pos)?;
+            let surface = screen.live_lock_surface()?;
+            let origin = screen.output.current_location();
+            let at = pos - origin.to_f64();
+            let kind = WindowSurfaceType::ALL;
+            let (surface, offset) = under_from_surface_tree(surface, at, (0, 0), kind)?;
+            return Some((surface, (offset + origin).to_f64()));
+        }
         let hit = |m: &MappedWindow, kind| {
             let origin = m.surface_origin();
             m.window
@@ -577,61 +811,78 @@ impl State {
         self.stack_on(self.screen_at(pos)?).iter().rev().find(hit).copied()
     }
 
-    // --- frames ------------------------------------------------------------
-
-    /// Requests one frame. Nothing is drawn while nothing asks for it.
-    pub fn queue_redraw(&mut self) {
-        if !self.redraw_queued {
-            self.redraw_queued = true;
-            self.backend.window.window().request_redraw();
-        }
-    }
-
-    pub fn redraw(&mut self) {
-        self.redraw_queued = false;
-        match self.render() {
-            Ok(true) => self.send_frames(),
-            // Nothing was presented, so nothing paces us: answer frame
-            // callbacks one refresh later, or clients would spin.
-            Ok(false) if !self.frame_timer_armed => {
-                let timer = Timer::from_duration(Duration::from_micros(16_667));
-                let armed = self.loop_handle.insert_source(timer, |_, _, state| {
-                    state.frame_timer_armed = false;
-                    state.send_frames();
-                    TimeoutAction::Drop
-                });
-                self.frame_timer_armed = armed.is_ok();
-            }
-            Ok(false) => {}
-            Err(e) => tracing::error!("render failed: {e:#}"),
-        }
-        self.popups.cleanup();
-    }
-
     // --- child processes ---------------------------------------------------
 
     /// Starts a client on this instance's sockets. Our own environment is
     /// never modified, so nothing leaks to or from the host session.
     pub fn spawn(&mut self, program: &str, args: &[String]) {
-        let child = Process::new(program)
-            .args(args)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env(wm_ipc::SOCKET_ENV, &self.ipc_path)
-            .env("XDG_CURRENT_DESKTOP", "laikawm")
-            .env("XDG_SESSION_TYPE", "wayland")
-            // No XWayland yet: the host's X server must not be used silently.
-            .env_remove("DISPLAY")
-            .env_remove("SWAYSOCK")
-            .env_remove("I3SOCK")
-            .spawn();
-        match child {
-            Ok(child) => self.children.push(child),
-            Err(e) => tracing::error!("cannot start '{program}': {e}"),
+        let mut command = Process::new(program);
+        command.args(args);
+        for (name, value) in self.environment() {
+            command.env(name, value);
+        }
+        if let Err(e) = self.launch(command) {
+            tracing::error!("cannot start '{program}': {e}");
         }
     }
 
+    /// Variables that direct a program to this session.
+    pub fn environment(&self) -> Vec<(String, OsString)> {
+        let mut out: Vec<(String, OsString)> = vec![
+            ("XDG_CURRENT_DESKTOP".into(), "laikawm".into()),
+            ("XDG_SESSION_DESKTOP".into(), "laikawm".into()),
+            ("XDG_SESSION_TYPE".into(), "wayland".into()),
+            ("XCURSOR_THEME".into(), self.cursors.theme_name.clone().into()),
+            ("XCURSOR_SIZE".into(), self.cursors.size.to_string().into()),
+        ];
+        if let Some(x) = &self.xwayland {
+            out.push(("DISPLAY".into(), x.display().into()));
+        }
+        // Last, so that the user's own settings win.
+        let own = &self.settings.current.environment;
+        out.extend(own.iter().map(|(name, value)| (name.clone(), value.into())));
+        out
+    }
+
+    /// Tells programs that D-Bus starts, such as portals, about this session.
+    /// Never done when nested: it would redirect the host's.
+    pub fn export_environment(&mut self) {
+        let mut names = vec!["WAYLAND_DISPLAY".to_string(), wm_ipc::SOCKET_ENV.to_string()];
+        names.extend(self.environment().into_iter().map(|(name, _)| name));
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            tracing::warn!("no session bus: notifications and screen sharing will not work");
+            return;
+        }
+        self.spawn("dbus-update-activation-environment", &names);
+    }
+
+    /// Starts a prepared program on our sockets; returns its process id.
+    pub fn launch(&mut self, mut command: Process) -> std::io::Result<u32> {
+        command.env("WAYLAND_DISPLAY", &self.socket_name);
+        command.env(wm_ipc::SOCKET_ENV, &self.ipc_path);
+        // Another session's servers must not be used silently.
+        if !command.get_envs().any(|(name, _)| name == "DISPLAY") {
+            command.env_remove("DISPLAY");
+        }
+        command.env_remove("SWAYSOCK").env_remove("I3SOCK");
+        let child = command.stdin(std::process::Stdio::null()).spawn()?;
+        let pid = child.id();
+        self.children.push(child);
+        Ok(pid)
+    }
+
     pub fn reap_children(&mut self) {
-        self.children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        let mut ended = Vec::new();
+        self.children.retain_mut(|child| {
+            let running = matches!(child.try_wait(), Ok(None));
+            if !running {
+                ended.push(child.id());
+            }
+            running
+        });
+        for pid in ended {
+            self.xwayland_exited(pid);
+        }
     }
 }
 
@@ -649,10 +900,6 @@ impl UnmappedWindow {
     fn is(&self, surface: &WlSurface) -> bool {
         self.window.toplevel().is_some_and(|t| t.wl_surface() == surface)
     }
-}
-
-fn border_for(kind: WindowKind, width: i32) -> i32 {
-    if kind == WindowKind::Fullscreen { 0 } else { width }
 }
 
 fn zoom_of(rules: &RuleEffect) -> Option<Zoom> {
@@ -707,6 +954,8 @@ fn set_pending(toplevel: &ToplevelSurface, size: Option<(i32, i32)>, kind: Windo
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// It connected through a sandbox's restricted socket.
+    pub sandboxed: bool,
 }
 
 impl ClientData for ClientState {

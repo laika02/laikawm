@@ -120,6 +120,9 @@ impl State {
     /// Who should have the keyboard: a layer demanding it exclusively, then
     /// one the user clicked, then the focused window.
     pub fn keyboard_target(&self) -> Option<WlSurface> {
+        if self.lock.is_active() {
+            return self.lock_keyboard_target();
+        }
         let exclusive = self.screens_by_focus().find_map(|screen| {
             let map = layer_map_for_output(&screen.output);
             ABOVE.into_iter().find_map(|layer| {
@@ -159,6 +162,9 @@ impl State {
 
     /// The layers shown above and below the windows on an output.
     pub fn shown_layers(&self, output: OutputId) -> (&'static [Layer], &'static [Layer]) {
+        if self.lock.is_active() {
+            return (&[], &[]);
+        }
         if self.fullscreen_on(output) { (&ABOVE[..1], &[]) } else { (&ABOVE, &BELOW) }
     }
 

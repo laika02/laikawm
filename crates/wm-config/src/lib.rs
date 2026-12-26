@@ -9,7 +9,7 @@ use std::{
 };
 
 use regex::Regex;
-use wm_core::{Command, LayoutParams, WorkspaceId};
+use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
 pub use keys::{Key, ModKey, Mods};
 
@@ -25,6 +25,8 @@ pub enum Action {
     EnterMode(String),
     ExitMode,
     ReloadConfig,
+    /// Switches all displays on or off. Input switches them on again.
+    PowerOutputs(bool),
     Quit,
 }
 
@@ -34,9 +36,58 @@ pub struct Bind {
     pub actions: Vec<Action>,
     /// Whether holding the key repeats the actions.
     pub repeat: bool,
+    /// Whether it works while the session is locked.
+    pub when_locked: bool,
 }
 
 pub type Binds = HashMap<Key, Bind>;
+
+/// Things other than keys that can trigger actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Trigger {
+    /// A touchpad swipe with this many fingers.
+    Swipe(u32, Direction),
+    LidClose,
+    LidOpen,
+}
+
+/// How a pointing device behaves. `None` keeps the device's default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pointer {
+    pub tap: Option<bool>,
+    pub tap_drag: Option<bool>,
+    pub natural_scroll: Option<bool>,
+    pub disable_while_typing: Option<bool>,
+    pub middle_emulation: Option<bool>,
+    pub left_handed: Option<bool>,
+    /// From -1 to 1.
+    pub accel_speed: Option<f64>,
+    /// No acceleration: the pointer moves in proportion to the hand.
+    pub flat: Option<bool>,
+}
+
+/// Wishes for one output. `None` leaves the choice to laikawm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputConfig {
+    /// Connector name, or "make model serial".
+    pub name: String,
+    pub enabled: bool,
+    /// Pixels and, optionally, the refresh rate in Hz.
+    pub mode: Option<(i32, i32, Option<f64>)>,
+    pub scale: Option<f64>,
+    pub position: Option<(i32, i32)>,
+    /// Counter-clockwise, in degrees: 0, 90, 180 or 270.
+    pub rotation: u32,
+    pub vrr: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shadow {
+    /// How far it reaches; 0 is none.
+    pub radius: i32,
+    pub focused: Color,
+    pub unfocused: Color,
+}
 
 /// RGBA, each from 0 to 1.
 pub type Color = [f32; 4];
@@ -64,6 +115,11 @@ pub struct RuleEffect {
     pub workspace: Option<WorkspaceId>,
     pub maximized: Option<bool>,
     pub fullscreen: Option<bool>,
+    pub sticky: Option<bool>,
+    pub border: Option<i32>,
+    pub opacity: Option<f64>,
+    /// Whether to dim it while it has no focus.
+    pub dim: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +136,11 @@ pub struct Config {
     pub border_width: i32,
     pub border_focused: Color,
     pub border_unfocused: Color,
+    pub border_urgent: Color,
+    pub corner_radius: i32,
+    /// How much darker windows without focus are, from 0 to 1.
+    pub dim_inactive: f64,
+    pub shadow: Shadow,
     pub tab_bar_height: i32,
     pub tab_active: Color,
     pub tab_inactive: Color,
@@ -87,9 +148,19 @@ pub struct Config {
     pub focus_crosses_outputs: bool,
     pub mod_key: ModKey,
     pub keyboard: Keyboard,
+    pub touchpad: Pointer,
+    pub mouse: Pointer,
+    pub outputs: Vec<OutputConfig>,
+    pub cursor_theme: Option<String>,
+    pub cursor_size: Option<u32>,
+    /// Added to the environment of programs laikawm starts.
+    pub environment: Vec<(String, String)>,
+    /// Run xwayland-satellite when an X11 program connects.
+    pub xwayland: bool,
     pub startup: Vec<Vec<String>>,
     pub binds: Binds,
     pub modes: HashMap<String, Binds>,
+    pub triggers: HashMap<Trigger, Bind>,
     rules: Vec<Rule>,
     /// Every file read, for watching.
     pub files: Vec<PathBuf>,
@@ -125,7 +196,12 @@ impl Config {
     /// Reads a file and everything it includes.
     pub fn load(path: &Path) -> Result<Self, Error> {
         // Settings default to the built-in ones; bindings start out empty.
-        let mut config = Self { binds: HashMap::new(), modes: HashMap::new(), ..Self::builtin() };
+        let mut config = Self {
+            binds: HashMap::new(),
+            modes: HashMap::new(),
+            triggers: HashMap::new(),
+            ..Self::builtin()
+        };
         parse::file(&mut config, path)?;
         parse::check(&config, path)?;
         Ok(config)
@@ -144,6 +220,10 @@ impl Config {
                 out.workspace = e.workspace.or(out.workspace);
                 out.maximized = e.maximized.or(out.maximized);
                 out.fullscreen = e.fullscreen.or(out.fullscreen);
+                out.sticky = e.sticky.or(out.sticky);
+                out.border = e.border.or(out.border);
+                out.opacity = e.opacity.or(out.opacity);
+                out.dim = e.dim.or(out.dim);
             }
         }
         out

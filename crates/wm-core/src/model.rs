@@ -74,6 +74,9 @@ pub enum Command {
     MoveToWorkspace { workspace: WorkspaceId },
     #[serde(rename = "window.toggle_floating")]
     ToggleFloating {},
+    /// Makes the focused window float, or tiles it; no change if it is so.
+    #[serde(rename = "window.set_floating")]
+    SetFloating { floating: bool },
     /// Keeps a floating window on screen across workspace switches.
     #[serde(rename = "window.toggle_sticky")]
     ToggleSticky {},
@@ -114,8 +117,17 @@ pub enum Command {
     /// Chooses the split axis for the next tiled window only. `None` cancels.
     #[serde(rename = "layout.split_next")]
     SplitNext { axis: Option<Axis> },
+    /// Makes the next tiled window split the other way than it would have.
+    #[serde(rename = "layout.toggle_split_next")]
+    ToggleSplitNext {},
     #[serde(rename = "workspace.select")]
     SelectWorkspace { workspace: WorkspaceId },
+    /// Selects the existing workspace with the next higher number, after
+    /// the highest the lowest.
+    #[serde(rename = "workspace.next")]
+    NextWorkspace {},
+    #[serde(rename = "workspace.previous")]
+    PreviousWorkspace {},
     /// Returns to the workspace that was active before this one.
     #[serde(rename = "workspace.back_and_forth")]
     BackAndForth {},
@@ -145,6 +157,7 @@ impl Command {
         "window.place",
         "window.move_to_workspace",
         "window.toggle_floating",
+        "window.set_floating",
         "window.toggle_sticky",
         "window.move_to_scratchpad",
         "scratchpad.toggle",
@@ -159,7 +172,10 @@ impl Command {
         "layout.resize",
         "layout.move_edge",
         "layout.split_next",
+        "layout.toggle_split_next",
         "workspace.select",
+        "workspace.next",
+        "workspace.previous",
         "workspace.back_and_forth",
         "workspace.move_to_output",
         "workspace.swap_with_output",
@@ -962,6 +978,10 @@ impl Model {
                 self.focused().is_some_and(|id| self.send_to(id, workspace))
             }
             Command::ToggleFloating {} => self.toggle_floating(),
+            Command::SetFloating { floating } => {
+                let floats = self.focused().map(|id| self.current().float(id).is_some());
+                floats.is_some_and(|now| now != floating) && self.toggle_floating()
+            }
             Command::ToggleSticky {} => self.toggle_sticky(),
             Command::MoveToScratchpad {} => self.hide_in_scratchpad(),
             Command::ToggleScratchpad {} => self.toggle_scratchpad(),
@@ -984,7 +1004,10 @@ impl Model {
             Command::SplitNext { axis } => {
                 std::mem::replace(&mut self.current_mut().next_split, axis) != axis
             }
+            Command::ToggleSplitNext {} => self.toggle_split_next(),
             Command::SelectWorkspace { workspace } => self.select(workspace)?,
+            Command::NextWorkspace {} => self.select_beside(true)?,
+            Command::PreviousWorkspace {} => self.select_beside(false)?,
             Command::BackAndForth {} => {
                 let previous = self.recent.iter().rev().nth(1).copied();
                 previous.is_some_and(|w| self.select(w).unwrap_or(false))
@@ -1280,6 +1303,39 @@ impl Model {
             ws.floating.push((id, bring(rect, area)));
         }
         true
+    }
+
+    fn toggle_split_next(&mut self) -> bool {
+        let (area, params) = (self.area(), self.params);
+        let ws = self.current_mut();
+        if ws.next_split.take().is_none() {
+            let target = ws.history.iter().rev().find(|w| ws.tree.contains(**w));
+            let tile = target.and_then(|id| ws.tree.rect_of(*id, area, &params)).unwrap_or(area);
+            ws.next_split = Some(if tile.w >= tile.h { Axis::Vertical } else { Axis::Horizontal });
+        }
+        true
+    }
+
+    fn select_beside(&mut self, next: bool) -> Result<bool, CommandError> {
+        let active = self.active_workspace();
+        let ids = || self.workspaces.keys().copied();
+        let target = if next {
+            ids().filter(|w| *w > active).min().or(ids().min())
+        } else {
+            ids().filter(|w| *w < active).max().or(ids().max())
+        };
+        self.select(target.unwrap_or(active))
+    }
+
+    /// Makes a floating window sticky or not.
+    pub fn set_sticky(&mut self, id: WindowId, sticky: bool) {
+        let floats = self.workspaces.values().any(|ws| ws.float(id).is_some());
+        let changed =
+            if sticky { floats && self.sticky.insert(id) } else { self.sticky.remove(&id) };
+        if changed {
+            self.settle();
+            self.revision += 1;
+        }
     }
 
     fn toggle_sticky(&mut self) -> bool {

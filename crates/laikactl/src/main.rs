@@ -19,9 +19,9 @@ Usage: laikactl [--socket PATH] COMMAND
   move DIRECTION               reinsert beyond the neighbour
   move-to-workspace N
   resize DIRECTION PIXELS      move the divider in that direction
-  split horizontal|vertical|none   split axis for the next window only
-  workspace N
-  float                        toggle between floating and tiled
+  split horizontal|vertical|toggle|none   split axis for the next window only
+  workspace N|next|previous
+  float [on|off]               toggle between floating and tiled, or set it
   sticky                       toggle: float on every workspace
   scratchpad [hide]            show or cycle; 'hide' sends the focused window
   focus-layer                  switch between floating and tiled windows
@@ -43,6 +43,7 @@ Usage: laikactl [--socket PATH] COMMAND
   workspace-to-output DIR      send the active workspace there
   swap-outputs DIR             exchange the two visible workspaces
   nested-outputs [N...]        connect exactly these simulated outputs
+  outputs on|off               switch all displays on or off
   quit                         stop the compositor
   raw METHOD [PARAMS_JSON]
 
@@ -70,6 +71,7 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         }
         ["resize", d, px] => ("layout.resize", json!({ "direction": d, "amount": number(px)? })),
         ["split", "none"] => ("layout.split_next", json!({ "axis": null })),
+        ["split", "toggle"] => ("layout.toggle_split_next", json!({})),
         ["split", axis] => ("layout.split_next", json!({ "axis": axis })),
         ["back-and-forth"] => ("workspace.back_and_forth", json!({})),
         ["focus-output", d] => ("output.focus_direction", json!({ "direction": d })),
@@ -80,8 +82,12 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
             let numbers = numbers.iter().map(|n| number(n)).collect::<Result<Vec<_>>>()?;
             ("nested.set_outputs", json!({ "numbers": numbers }))
         }
+        ["workspace", "next"] => ("workspace.next", json!({})),
+        ["workspace", "previous"] => ("workspace.previous", json!({})),
         ["workspace", n] => ("workspace.select", json!({ "workspace": number(n)? })),
         ["float"] => ("window.toggle_floating", json!({})),
+        ["float", "on"] => ("window.set_floating", json!({ "floating": true })),
+        ["float", "off"] => ("window.set_floating", json!({ "floating": false })),
         ["sticky"] => ("window.toggle_sticky", json!({})),
         ["scratchpad"] => ("scratchpad.toggle", json!({})),
         ["scratchpad", "hide"] => ("window.move_to_scratchpad", json!({})),
@@ -107,6 +113,8 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
         ["reload"] => ("config.reload", json!({})),
+        ["outputs", "on"] => ("outputs.power", json!({ "on": true })),
+        ["outputs", "off"] => ("outputs.power", json!({ "on": false })),
         ["quit"] => ("system.quit", json!({})),
         ["raw", method] => (*method, json!({})),
         ["raw", method, params] => {

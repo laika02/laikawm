@@ -14,8 +14,10 @@ rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 smithay.workspace = true
+smithay-drm-extras.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 wm-config.workspace = true
 wm-core.workspace = true
 wm-ipc.workspace = true
+xcursor = "0.3"

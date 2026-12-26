@@ -1,15 +1,24 @@
-//! laikawm: compositor process. Only the nested backend exists so far.
+//! laikawm: compositor process.
 
+mod backend;
+mod capture;
 mod config;
+mod cursor;
 mod drag;
+mod effects;
 mod handlers;
 mod input;
 mod ipc;
 mod layers;
+mod lock;
+mod native;
 mod nested;
 mod outputs;
+mod protocols;
 mod render;
 mod state;
+mod workspaces;
+mod xwayland;
 
 use std::path::PathBuf;
 
@@ -19,36 +28,41 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use wm_config::ModKey;
 
-use crate::{config::Settings, state::State};
+use crate::{backend::Backend, config::Settings, state::State};
 
 const USAGE: &str = "\
-Usage: laikawm --nested [--outputs N] [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
+Usage: laikawm [--nested] [--outputs N] [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
+
+Without --nested, laikawm takes over the display; start it from a text
+console, best through laikawm-session. Ctrl+Alt+F1 to F12 switch consoles.
 
   --nested   run as a window inside the current Wayland session
-  --outputs  simulate this many outputs side by side (default 1)
+  --outputs  nested only: simulate this many outputs side by side
   --config   configuration file (default ~/.config/laikawm/config.kdl)
-  --mod      what Mod means in key bindings (default alt when nested,
-             because the host compositor normally keeps super for itself)
+  --mod      what Mod means in key bindings, whatever the configuration
+             says (default alt when nested, because the host compositor
+             normally keeps super for itself)
   COMMAND    client to start inside laikawm
 
 Log level: RUST_LOG (default info).";
 
 struct Options {
-    outputs: u32,
+    /// Nested, with this many outputs.
+    nested: Option<u32>,
     config: Option<PathBuf>,
-    mod_key: ModKey,
+    mod_key: Option<ModKey>,
     command: Vec<String>,
 }
 
 fn parse_args() -> Result<Option<Options>> {
     let mut args = std::env::args().skip(1);
     let mut options = Options {
-        outputs: 1,
+        nested: None,
         config: wm_config::default_path(),
-        mod_key: ModKey::Alt,
+        mod_key: None,
         command: Vec::new(),
     };
-    let mut nested = false;
+    let (mut nested, mut outputs) = (false, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
@@ -62,14 +76,15 @@ fn parse_args() -> Result<Option<Options>> {
             }
             "--outputs" => {
                 let number = args.next().and_then(|n| n.parse().ok());
-                options.outputs = number
+                let number = number
                     .filter(|n| (1..=nested::MAX_OUTPUTS).contains(n))
                     .with_context(|| format!("--outputs needs 1 to {}", nested::MAX_OUTPUTS))?;
+                outputs = Some(number);
             }
             "--mod" => {
                 options.mod_key = match args.next().as_deref() {
-                    Some("alt") => ModKey::Alt,
-                    Some("super") => ModKey::Super,
+                    Some("alt") => Some(ModKey::Alt),
+                    Some("super") => Some(ModKey::Super),
                     _ => bail!("--mod needs 'alt' or 'super'"),
                 }
             }
@@ -77,8 +92,15 @@ fn parse_args() -> Result<Option<Options>> {
             other => bail!("unknown argument '{other}'\n\n{USAGE}"),
         }
     }
-    if !nested {
-        bail!("only the nested backend exists; pass --nested\n\n{USAGE}");
+    if nested {
+        options.nested = Some(outputs.unwrap_or(1));
+        options.mod_key = options.mod_key.or(Some(ModKey::Alt));
+    } else if outputs.is_some() {
+        bail!("--outputs only makes sense with --nested\n\n{USAGE}");
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+    {
+        // The seat is taken; failing here is clearer than what would follow.
+        bail!("a graphical session is running here; pass --nested, or use a text console");
     }
     Ok(Some(options))
 }
@@ -98,9 +120,14 @@ fn main() -> Result<()> {
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new().context("event loop")?;
     let display: Display<State> = Display::new().context("wayland display")?;
-    let backend = nested::init(&event_loop.handle(), options.outputs)?;
-    let settings = Settings::new(options.config, Some(options.mod_key));
+    let handle = event_loop.handle();
+    let backend = match options.nested {
+        Some(outputs) => Backend::Nested(Box::new(nested::init(&handle, outputs)?)),
+        None => Backend::Native(Box::new(native::init(&handle)?)),
+    };
+    let settings = Settings::new(options.config, options.mod_key);
     let mut state = State::new(&event_loop, display, backend, settings)?;
+    state.init_xwayland();
     state.watch_config();
 
     event_loop
@@ -116,6 +143,9 @@ fn main() -> Result<()> {
         ipc = %state.ipc_path.display(),
         "laikawm is running"
     );
+    if state.backend.is_native() {
+        state.export_environment();
+    }
     if let Some((program, args)) = options.command.split_first() {
         state.spawn(program, args);
     }
@@ -124,13 +154,7 @@ fn main() -> Result<()> {
         state.spawn(&command[0], &command[1..]);
     }
 
-    event_loop.run(None, &mut state, |state| {
-        state.publish_events();
-        // Once per wakeup: replies and events queued by any handler go out here.
-        if let Err(e) = state.display_handle.flush_clients() {
-            tracing::warn!("flushing clients: {e}");
-        }
-    })?;
+    event_loop.run(None, &mut state, State::after_events)?;
     tracing::info!("clean shutdown");
     Ok(())
 }

@@ -24,7 +24,21 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 git = "https://github.com/Smithay/smithay"
 rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 default-features = false
-features = ["backend_winit", "backend_drm", "wayland_frontend", "desktop"]
+features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_winit",
+    "desktop",
+    "renderer_gl",
+    "wayland_frontend",
+]
+
+[workspace.dependencies.smithay-drm-extras]
+git = "https://github.com/Smithay/smithay"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 
 [profile.dev.package."*"]
 opt-level = 1

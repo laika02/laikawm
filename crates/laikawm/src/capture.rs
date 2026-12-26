@@ -1,0 +1,326 @@
+//! Screenshots and recordings through ext-image-copy-capture.
+//!
+//! Frames are produced when something on the source changed, and refused
+//! while the session is locked.
+
+use anyhow::{Result, anyhow, bail};
+use smithay::{
+    backend::{
+        allocator::{Fourcc, dmabuf::Dmabuf},
+        drm::DrmNode,
+        egl::EGLDevice,
+        renderer::{
+            Bind, BufferType, Color32F, ExportMem, Offscreen, buffer_type,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
+        },
+    },
+    output::{Output, WeakOutput},
+    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
+    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    wayland::{
+        dmabuf::get_dmabuf,
+        foreign_toplevel_list::{
+            ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+        },
+        image_capture_source::{
+            ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
+            OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
+        },
+        image_copy_capture::{
+            BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame, FrameRef,
+            ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
+        },
+        shm::with_buffer_contents_mut,
+    },
+};
+use wm_core::WindowId;
+
+use crate::{render::OutputElement, state::State};
+
+const FORMATS: [(Fourcc, wl_shm::Format); 2] =
+    [(Fourcc::Xrgb8888, wl_shm::Format::Xrgb8888), (Fourcc::Argb8888, wl_shm::Format::Argb8888)];
+
+/// One client's ongoing capture of one source.
+pub struct Capture {
+    session: Session,
+    /// Tells whether the source changed since the last frame.
+    changes: OutputDamageTracker,
+    size: Size<i32, Physical>,
+    waiting: Option<Frame>,
+    /// The first frame is due at once, changed or not.
+    fresh: bool,
+}
+
+enum Source {
+    Output(usize),
+    Window(WindowId),
+}
+
+impl ImageCaptureSourceHandler for State {}
+
+impl OutputCaptureSourceHandler for State {
+    fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
+        &mut self.output_capture_state
+    }
+
+    fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
+        source.user_data().insert_if_missing(|| output.downgrade());
+    }
+}
+
+impl ToplevelCaptureSourceHandler for State {
+    fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
+        &mut self.toplevel_capture_state
+    }
+
+    fn toplevel_source_created(
+        &mut self,
+        source: ImageCaptureSource,
+        window: ForeignToplevelHandle,
+    ) {
+        if let Some(id) = window.user_data().get::<WindowId>() {
+            source.user_data().insert_if_missing(|| *id);
+        }
+    }
+}
+
+impl ForeignToplevelListHandler for State {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.foreign_toplevel_state
+    }
+}
+
+impl ImageCopyCaptureHandler for State {
+    fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
+        &mut self.copy_capture_state
+    }
+
+    fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
+        let source = self.find_source(source)?;
+        let size = self.source_size(&source)?;
+        Some(self.constraints(size))
+    }
+
+    fn new_session(&mut self, session: Session) {
+        let size = self.find_source(&session.source()).and_then(|s| self.source_size(&s));
+        // Dropping the session tells the client that the source is gone.
+        let Some(size) = size else { return };
+        let changes = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        self.captures.push(Capture { session, changes, size, waiting: None, fresh: true });
+    }
+
+    fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        match self.captures.iter_mut().find(|c| c.session == *session) {
+            Some(capture) => {
+                capture.waiting = Some(frame);
+                self.queue_redraw();
+            }
+            None => frame.fail(CaptureFailureReason::Stopped),
+        }
+    }
+
+    fn frame_aborted(&mut self, frame: FrameRef) {
+        for capture in &mut self.captures {
+            capture.waiting.take_if(|f| *f == frame);
+        }
+    }
+
+    fn session_destroyed(&mut self, session: SessionRef) {
+        self.captures.retain(|c| c.session != session);
+    }
+}
+
+fn is_shm(buffer: &WlBuffer) -> bool {
+    matches!(buffer_type(buffer), Some(BufferType::Shm))
+}
+
+impl State {
+    fn find_source(&self, source: &ImageCaptureSource) -> Option<Source> {
+        if let Some(id) = source.user_data().get::<WindowId>() {
+            return self.windows.contains_key(id).then_some(Source::Window(*id));
+        }
+        let output = source.user_data().get::<WeakOutput>()?.upgrade()?;
+        self.screens.iter().position(|s| s.output == output).map(Source::Output)
+    }
+
+    fn source_size(&self, source: &Source) -> Option<Size<i32, Physical>> {
+        let size = match source {
+            Source::Output(index) => self.screens[*index].pixels(),
+            Source::Window(id) => {
+                let mapped = self.windows.get(id)?;
+                let c = mapped.content();
+                let scale = self.window_scale(mapped);
+                Size::<i32, smithay::utils::Logical>::from((c.w, c.h))
+                    .to_physical_precise_round(scale)
+            }
+        };
+        (size.w > 0 && size.h > 0).then_some(size)
+    }
+
+    fn constraints(&mut self, size: Size<i32, Physical>) -> BufferConstraints {
+        let egl = self.backend.renderer().egl_context();
+        let node: Option<DrmNode> = EGLDevice::device_for_display(egl.display())
+            .ok()
+            .and_then(|device| device.try_get_render_node().ok().flatten());
+        let renderable = egl.dmabuf_render_formats();
+        let formats = FORMATS.map(|(fourcc, _)| {
+            let modifiers = renderable.iter().filter(|f| f.code == fourcc).map(|f| f.modifier);
+            (fourcc, modifiers.collect::<Vec<_>>())
+        });
+        let formats: Vec<_> = formats.into_iter().filter(|(_, m)| !m.is_empty()).collect();
+        BufferConstraints {
+            size: (size.w, size.h).into(),
+            shm: FORMATS.map(|(_, shm)| shm).to_vec(),
+            dma: node
+                .filter(|_| !formats.is_empty())
+                .map(|node| DmabufConstraints { node, formats }),
+        }
+    }
+
+    /// Completes the captures whose sources have changed. Runs with every
+    /// drawn frame.
+    pub fn serve_captures(&mut self) {
+        if !self.captures.iter().any(|c| c.waiting.is_some()) {
+            return;
+        }
+        let mut captures = std::mem::take(&mut self.captures);
+        captures.retain_mut(|capture| {
+            if capture.waiting.is_none() {
+                return true;
+            }
+            if self.lock.is_active() {
+                if let Some(frame) = capture.waiting.take() {
+                    frame.fail(CaptureFailureReason::Unknown);
+                }
+                return true;
+            }
+            let source = self.find_source(&capture.session.source());
+            let Some((source, size)) = source.and_then(|s| {
+                let size = self.source_size(&s)?;
+                Some((s, size))
+            }) else {
+                // The source is gone. Dropping the session says so.
+                return false;
+            };
+            if size != capture.size {
+                capture.size = size;
+                capture.changes = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+                capture.fresh = true;
+                capture.session.update_constraints(self.constraints(size));
+            }
+            self.serve_capture(capture, source);
+            true
+        });
+        // Nothing above runs client callbacks that could have added one.
+        self.captures = captures;
+    }
+
+    fn serve_capture(&mut self, capture: &mut Capture, source: Source) {
+        let (elements, background) = match source {
+            Source::Output(index) => {
+                let cursor = capture.session.draw_cursor();
+                (self.output_elements(index, (0, 0).into(), cursor), self.clear_color())
+            }
+            Source::Window(id) => (self.window_capture_elements(id), Color32F::TRANSPARENT),
+        };
+        let changed = capture.changes.damage_output(1, &elements);
+        let unchanged = matches!(changed, Ok((None, _)));
+        if unchanged && !capture.fresh {
+            return;
+        }
+        let Some(frame) = capture.waiting.take() else { return };
+        capture.fresh = false;
+        let buffer = frame.buffer();
+        let result = if is_shm(&buffer) {
+            copy_to_shm(self.backend.renderer(), &buffer, capture.size, &elements, background)
+        } else {
+            match get_dmabuf(&buffer) {
+                Ok(dmabuf) => {
+                    let mut dmabuf = dmabuf.clone();
+                    let renderer = self.backend.renderer();
+                    draw_into(renderer, &mut dmabuf, capture.size, &elements, background)
+                }
+                Err(e) => Err(anyhow!("unknown kind of buffer: {e}")),
+            }
+        };
+        match result {
+            Ok(()) => frame.success(Transform::Normal, None, self.clock.now()),
+            Err(e) => {
+                tracing::warn!("capture: {e:#}");
+                frame.fail(CaptureFailureReason::Unknown);
+            }
+        }
+    }
+}
+
+fn draw<T>(
+    renderer: &mut GlesRenderer,
+    target: &mut T,
+    size: Size<i32, Physical>,
+    elements: &[OutputElement],
+    background: Color32F,
+) -> Result<()>
+where
+    GlesRenderer: Bind<T>,
+{
+    let mut framebuffer = renderer.bind(target).map_err(|e| anyhow!("bind: {e}"))?;
+    let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+    let result = tracker
+        .render_output(renderer, &mut framebuffer, 0, elements, background)
+        .map_err(|e| anyhow!("draw: {e}"))?;
+    result.sync.wait().map_err(|_| anyhow!("interrupted"))
+}
+
+fn draw_into(
+    renderer: &mut GlesRenderer,
+    target: &mut Dmabuf,
+    size: Size<i32, Physical>,
+    elements: &[OutputElement],
+    background: Color32F,
+) -> Result<()> {
+    draw(renderer, target, size, elements, background)
+}
+
+fn copy_to_shm(
+    renderer: &mut GlesRenderer,
+    buffer: &WlBuffer,
+    size: Size<i32, Physical>,
+    elements: &[OutputElement],
+    background: Color32F,
+) -> Result<()> {
+    let extent: Size<i32, Buffer> = (size.w, size.h).into();
+    let mut texture: GlesTexture =
+        renderer.create_buffer(Fourcc::Abgr8888, extent).map_err(|e| anyhow!("texture: {e}"))?;
+    draw(renderer, &mut texture, size, elements, background)?;
+    let framebuffer = renderer.bind(&mut texture).map_err(|e| anyhow!("bind: {e}"))?;
+    let region = Rectangle::from_size(extent);
+    // Same layout for Argb8888 and Xrgb8888.
+    let mapping = renderer
+        .copy_framebuffer(&framebuffer, region, Fourcc::Argb8888)
+        .map_err(|e| anyhow!("read back: {e}"))?;
+    drop(framebuffer);
+    let pixels = renderer.map_texture(&mapping).map_err(|e| anyhow!("read back: {e}"))?;
+    let copied = with_buffer_contents_mut(buffer, |target, length, data| {
+        let row = size.w as usize * 4;
+        let (stride, offset) = (data.stride as usize, data.offset as usize);
+        let rows = size.h as usize;
+        let fits = data.width == size.w
+            && data.height == size.h
+            && stride >= row
+            && offset + stride * (rows - 1) + row <= length
+            && pixels.len() >= row * rows;
+        if !fits {
+            bail!("the buffer does not match");
+        }
+        for (y, line) in pixels.chunks_exact(row).take(rows).enumerate() {
+            // SAFETY: `fits` keeps every row inside the client's buffer, which
+            // does not overlap our own copy.
+            unsafe {
+                std::ptr::copy_nonoverlapping(line.as_ptr(), target.add(offset + y * stride), row)
+            };
+        }
+        Ok(())
+    });
+    copied.map_err(|e| anyhow!("client buffer: {e}"))?
+}

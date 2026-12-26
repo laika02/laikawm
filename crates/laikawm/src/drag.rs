@@ -5,7 +5,7 @@
 
 use smithay::{
     backend::input::InputTime,
-    input::pointer::{CursorIcon, MotionEvent},
+    input::pointer::{CursorIcon, CursorImageStatus, MotionEvent},
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use wm_core::{Command, Direction, DropTarget, Rect, WindowId, WindowKind};
@@ -124,7 +124,7 @@ impl State {
         }
         pointer.motion(self, None, &MotionEvent { location: start, serial, time });
         pointer.frame(self);
-        self.backend.window.window().set_cursor(cursor.into());
+        self.set_cursor(CursorImageStatus::Named(cursor));
         self.drag = Some(Drag { window, button, client_initiated, start, kind });
     }
 
@@ -207,7 +207,7 @@ impl State {
 
     fn drag_ended(&mut self) {
         self.drop_preview = None;
-        self.backend.window.window().set_cursor(CursorIcon::Default.into());
+        self.set_cursor(CursorImageStatus::default_named());
         self.refresh_pointer_focus();
         self.queue_redraw();
     }

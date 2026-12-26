@@ -8,7 +8,8 @@ use regex::Regex;
 use wm_core::{Axis, Command, Direction, LayoutParams, WorkspaceId};
 
 use crate::{
-    Action, Bind, Binds, Color, Config, Error, Key, Keyboard, Match, ModKey, Rule, RuleEffect,
+    Action, Bind, Binds, Color, Config, Error, Key, Keyboard, Match, ModKey, OutputConfig, Pointer,
+    Rule, RuleEffect, Shadow, Trigger,
 };
 
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -21,6 +22,10 @@ pub fn base() -> Config {
         border_width: 1,
         border_focused: [1.0; 4],
         border_unfocused: [0.5, 0.5, 0.5, 1.0],
+        border_urgent: [1.0; 4],
+        corner_radius: 0,
+        dim_inactive: 0.0,
+        shadow: Shadow { radius: 0, focused: [0.0; 4], unfocused: [0.0; 4] },
         tab_bar_height: 0,
         tab_active: [1.0; 4],
         tab_inactive: [0.5, 0.5, 0.5, 1.0],
@@ -34,9 +39,17 @@ pub fn base() -> Config {
             repeat_delay: 400,
             repeat_rate: 30,
         },
+        touchpad: Pointer::default(),
+        mouse: Pointer::default(),
+        outputs: Vec::new(),
+        cursor_theme: None,
+        cursor_size: None,
+        environment: Vec::new(),
+        xwayland: true,
         startup: Vec::new(),
         binds: HashMap::new(),
         modes: HashMap::new(),
+        triggers: HashMap::new(),
         rules: Vec::new(),
         files: Vec::new(),
     }
@@ -101,6 +114,16 @@ impl Source<'_> {
         value
             .filter(|n| (min as i128..=max as i128).contains(n))
             .map(|n| n as i32)
+            .ok_or_else(|| self.error(node, format!("'{}' needs {what}", node.name().value())))
+    }
+
+    fn float(&self, node: &KdlNode, min: f64, max: f64) -> Result<f64> {
+        let what = format!("a number from {min} to {max}");
+        let value = self.one(node, &what)?;
+        value
+            .as_float()
+            .or(value.as_integer().map(|n| n as f64))
+            .filter(|n| (min..=max).contains(n))
             .ok_or_else(|| self.error(node, format!("'{}' needs {what}", node.name().value())))
     }
 
@@ -208,11 +231,13 @@ impl Source<'_> {
             }
             "split" => {
                 let axis = match self.string(node)? {
+                    "toggle" => return Ok(Action::Command(Command::ToggleSplitNext {})),
                     "horizontal" => Some(Axis::Horizontal),
                     "vertical" => Some(Axis::Vertical),
                     "none" => None,
                     _ => {
-                        let m = "'split' needs \"horizontal\", \"vertical\" or \"none\"";
+                        let m =
+                            "'split' needs \"horizontal\", \"vertical\", \"toggle\" or \"none\"";
                         return Err(self.error(node, m));
                     }
                 };
@@ -224,6 +249,9 @@ impl Source<'_> {
             "move-to-workspace" => {
                 Action::Command(Command::MoveToWorkspace { workspace: self.workspace(node)? })
             }
+            "workspace-next" => plain(Command::NextWorkspace {})?,
+            "workspace-previous" => plain(Command::PreviousWorkspace {})?,
+            "float" => Action::Command(Command::SetFloating { floating: self.boolean(node)? }),
             "float-toggle" => plain(Command::ToggleFloating {})?,
             "focus-layer-toggle" => plain(Command::FocusOtherLayer {})?,
             "sticky-toggle" => plain(Command::ToggleSticky {})?,
@@ -232,6 +260,14 @@ impl Source<'_> {
             "scratchpad-toggle" => plain(Command::ToggleScratchpad {})?,
             "move-to-scratchpad" => plain(Command::MoveToScratchpad {})?,
             "exec" => Action::Exec(self.program(node)?),
+            "exec-sh" => {
+                Action::Exec(vec!["sh".into(), "-c".into(), self.string(node)?.to_string()])
+            }
+            "power-outputs" => match self.string(node)? {
+                "on" => Action::PowerOutputs(true),
+                "off" => Action::PowerOutputs(false),
+                _ => return Err(self.error(node, "'power-outputs' needs \"on\" or \"off\"")),
+            },
             "enter-mode" => Action::EnterMode(self.string(node)?.to_string()),
             "exit-mode" => self.none(node).map(|()| Action::ExitMode)?,
             "window-close" => self.none(node).map(|()| Action::CloseWindow)?,
@@ -241,23 +277,154 @@ impl Source<'_> {
         })
     }
 
+    /// The actions in a node's block; at least one.
+    fn actions(&self, node: &KdlNode) -> Result<Vec<Action>> {
+        let actions = node.children().map_or(&[][..], |c| c.nodes());
+        if actions.is_empty() {
+            return Err(self.error(node, format!("'{}' has no action", node.name().value())));
+        }
+        actions.iter().map(|n| self.action(n)).collect()
+    }
+
+    fn trigger(&self, config: &mut Config, node: &KdlNode, trigger: Trigger) -> Result<()> {
+        // Closing the lid must work while locked, or it could not relock.
+        let when_locked = matches!(trigger, Trigger::LidClose | Trigger::LidOpen);
+        let bind = Bind { actions: self.actions(node)?, repeat: false, when_locked };
+        if config.triggers.insert(trigger, bind).is_some() {
+            return Err(self.error(node, format!("'{}' is bound twice", node.name().value())));
+        }
+        Ok(())
+    }
+
+    fn gestures(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
+        for n in self.block(node)? {
+            let direction = match n.name().value() {
+                "swipe-left" => Direction::Left,
+                "swipe-right" => Direction::Right,
+                "swipe-up" => Direction::Up,
+                "swipe-down" => Direction::Down,
+                _ => return Err(self.unknown(n, "gestures")),
+            };
+            let fingers = match n.entries() {
+                [e] if e.name().is_some_and(|n| n.value() == "fingers") => e.value().as_integer(),
+                _ => None,
+            };
+            let fingers = fingers
+                .filter(|f| (3..=5).contains(f))
+                .ok_or_else(|| self.error(n, "swipes need fingers=3, 4 or 5"))?;
+            self.trigger(config, n, Trigger::Swipe(fingers as u32, direction))?;
+        }
+        Ok(())
+    }
+
+    fn output(&self, node: &KdlNode) -> Result<OutputConfig> {
+        let name = match node.entries() {
+            [e] if e.name().is_none() => e.value().as_string(),
+            _ => None,
+        };
+        let name = name.ok_or_else(|| self.error(node, "'output' needs a name"))?;
+        let mut out = OutputConfig {
+            name: name.to_string(),
+            enabled: true,
+            mode: None,
+            scale: None,
+            position: None,
+            rotation: 0,
+            vrr: false,
+        };
+        for n in node.children().map_or(&[][..], |c| c.nodes()) {
+            match n.name().value() {
+                "enabled" => out.enabled = self.boolean(n)?,
+                "vrr" => out.vrr = self.boolean(n)?,
+                "scale" => out.scale = Some(self.float(n, 0.5, 4.0)?),
+                "rotation" => {
+                    out.rotation = match self.int(n, 0, 270)? {
+                        r @ (0 | 90 | 180 | 270) => r as u32,
+                        _ => return Err(self.error(n, "'rotation' needs 0, 90, 180 or 270")),
+                    }
+                }
+                "position" => {
+                    let at = |v: &KdlValue| {
+                        v.as_integer().filter(|n| (-65536..=65536).contains(n)).map(|n| n as i32)
+                    };
+                    out.position = match self.args(n)?[..] {
+                        [x, y] => at(x).zip(at(y)),
+                        _ => None,
+                    };
+                    if out.position.is_none() {
+                        return Err(self.error(n, "'position' needs x and y"));
+                    }
+                }
+                "mode" => {
+                    out.mode = parse_mode(self.string(n)?);
+                    if out.mode.is_none() {
+                        return Err(
+                            self.error(n, "modes look like \"1920x1080\" or \"1920x1080@60\"")
+                        );
+                    }
+                }
+                _ => return Err(self.unknown(n, "output")),
+            }
+        }
+        Ok(out)
+    }
+
+    fn pointer(&self, node: &KdlNode, touchpad: bool) -> Result<Pointer> {
+        let mut out = Pointer::default();
+        for n in self.block(node)? {
+            match n.name().value() {
+                "tap" if touchpad => out.tap = Some(self.boolean(n)?),
+                "tap-drag" if touchpad => out.tap_drag = Some(self.boolean(n)?),
+                "disable-while-typing" if touchpad => {
+                    out.disable_while_typing = Some(self.boolean(n)?)
+                }
+                "natural-scroll" => out.natural_scroll = Some(self.boolean(n)?),
+                "middle-emulation" => out.middle_emulation = Some(self.boolean(n)?),
+                "left-handed" => out.left_handed = Some(self.boolean(n)?),
+                "accel-speed" => out.accel_speed = Some(self.float(n, -1.0, 1.0)?),
+                "accel-profile" => {
+                    out.flat = match self.string(n)? {
+                        "flat" => Some(true),
+                        "adaptive" => Some(false),
+                        _ => {
+                            let m = "'accel-profile' needs \"flat\" or \"adaptive\"";
+                            return Err(self.error(n, m));
+                        }
+                    }
+                }
+                _ => return Err(self.unknown(n, node.name().value())),
+            }
+        }
+        Ok(out)
+    }
+
+    fn environment(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
+        for n in self.block(node)? {
+            let (name, value) = (n.name().value(), self.string(n)?);
+            if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+                return Err(self.error(n, "not a valid environment variable"));
+            }
+            config.environment.push((name.into(), value.into()));
+        }
+        Ok(())
+    }
+
     fn binds(&self, nodes: &[KdlNode], out: &mut Binds) -> Result<()> {
         for node in nodes {
             let name = node.name().value();
             let key = Key::parse(name).map_err(|m| self.error(node, m))?;
-            let mut repeat = false;
+            let mut bind = Bind { actions: self.actions(node)?, repeat: false, when_locked: false };
             for entry in node.entries() {
                 match (entry.name().map(|n| n.value()), entry.value().as_bool()) {
-                    (Some("repeat"), Some(value)) => repeat = value,
-                    _ => return Err(self.error(node, "only repeat=#true may follow a key")),
+                    (Some("repeat"), Some(value)) => bind.repeat = value,
+                    (Some("when-locked"), Some(value)) => bind.when_locked = value,
+                    _ => {
+                        let m = "only repeat=#true and when-locked=#true may follow a key";
+                        return Err(self.error(node, m));
+                    }
                 }
             }
-            let actions = node.children().map_or(&[][..], |c| c.nodes());
-            let actions: Vec<_> = actions.iter().map(|n| self.action(n)).collect::<Result<_>>()?;
-            if actions.is_empty() {
-                return Err(self.error(node, format!("'{name}' has no action")));
-            }
-            if out.insert(key, Bind { actions, repeat }).is_some() {
+            if out.insert(key, bind).is_some() {
                 return Err(self.error(node, format!("'{name}' is bound twice")));
             }
         }
@@ -294,6 +461,10 @@ impl Source<'_> {
                 "maximized" => effect.maximized = Some(self.boolean(n)?),
                 "fullscreen" => effect.fullscreen = Some(self.boolean(n)?),
                 "workspace" => effect.workspace = Some(self.workspace(n)?),
+                "sticky" => effect.sticky = Some(self.boolean(n)?),
+                "dim" => effect.dim = Some(self.boolean(n)?),
+                "border" => effect.border = Some(self.int(n, 0, 50)?),
+                "opacity" => effect.opacity = Some(self.float(n, 0.0, 1.0)?),
                 "size" => {
                     let side = |v: &KdlValue| {
                         v.as_integer().filter(|n| (1..=32767).contains(n)).map(|n| n as i32)
@@ -346,7 +517,20 @@ impl Source<'_> {
                                         "width" => config.border_width = self.int(n, 0, 50)?,
                                         "focused" => config.border_focused = self.color(n)?,
                                         "unfocused" => config.border_unfocused = self.color(n)?,
+                                        "urgent" => config.border_urgent = self.color(n)?,
                                         _ => return Err(self.unknown(n, "border")),
+                                    }
+                                }
+                            }
+                            "corner-radius" => config.corner_radius = self.int(n, 0, 100)?,
+                            "dim-inactive" => config.dim_inactive = self.float(n, 0.0, 1.0)?,
+                            "shadow" => {
+                                for n in self.block(n)? {
+                                    match n.name().value() {
+                                        "radius" => config.shadow.radius = self.int(n, 0, 100)?,
+                                        "focused" => config.shadow.focused = self.color(n)?,
+                                        "unfocused" => config.shadow.unfocused = self.color(n)?,
+                                        _ => return Err(self.unknown(n, "shadow")),
                                     }
                                 }
                             }
@@ -374,6 +558,30 @@ impl Source<'_> {
                     }
                 }
                 "input" => self.input(config, node)?,
+                "output" => {
+                    let output = self.output(node)?;
+                    // Later files, such as one per machine, may override.
+                    config.outputs.retain(|o| o.name != output.name);
+                    config.outputs.push(output);
+                }
+                "cursor" => {
+                    for n in self.block(node)? {
+                        match n.name().value() {
+                            "theme" => config.cursor_theme = Some(self.string(n)?.into()),
+                            "size" => config.cursor_size = Some(self.int(n, 8, 256)? as u32),
+                            _ => return Err(self.unknown(n, "cursor")),
+                        }
+                    }
+                }
+                "environment" => self.environment(config, node)?,
+                "xwayland" => config.xwayland = self.boolean(node)?,
+                "gestures" => self.gestures(config, node)?,
+                "lid-close" => self.trigger(config, node, Trigger::LidClose)?,
+                "lid-open" => self.trigger(config, node, Trigger::LidOpen)?,
+                "spawn-sh-at-startup" => {
+                    let command = self.string(node)?.to_string();
+                    config.startup.push(vec!["sh".into(), "-c".into(), command]);
+                }
                 "spawn-at-startup" => config.startup.push(self.program(node)?),
                 "binds" => self.binds(self.block(node)?, &mut config.binds)?,
                 "mode" => {
@@ -402,6 +610,8 @@ impl Source<'_> {
                         _ => return Err(self.error(n, "'mod' needs \"super\" or \"alt\"")),
                     }
                 }
+                "touchpad" => config.touchpad = self.pointer(n, true)?,
+                "mouse" => config.mouse = self.pointer(n, false)?,
                 "keyboard" => {
                     let keyboard = &mut config.keyboard;
                     for n in self.block(n)? {
@@ -445,6 +655,20 @@ impl Source<'_> {
     }
 }
 
+/// "1920x1080" or "1920x1080@59.94".
+fn parse_mode(text: &str) -> Option<(i32, i32, Option<f64>)> {
+    let (size, refresh) = match text.split_once('@') {
+        Some((size, rate)) => {
+            let rate: f64 = rate.trim_end_matches("Hz").parse().ok()?;
+            (size, Some(Some(rate).filter(|r| (1.0..=1000.0).contains(r))?))
+        }
+        None => (text, None),
+    };
+    let (w, h) = size.split_once('x')?;
+    let side = |s: &str| s.parse().ok().filter(|n| (1..=32767).contains(n));
+    Some((side(w)?, side(h)?, refresh))
+}
+
 fn parse(config: &mut Config, path: &Path, text: &str, stack: &[PathBuf]) -> Result<()> {
     let source = Source { path, text, stack };
     let document = KdlDocument::parse_v2(text).map_err(|e| {
@@ -480,7 +704,8 @@ pub fn file(config: &mut Config, path: &Path) -> Result<()> {
 /// Checks that only make sense once everything has been read.
 pub fn check(config: &Config, path: &Path) -> Result<()> {
     let all = std::iter::once(&config.binds).chain(config.modes.values());
-    for action in all.flat_map(|b| b.values()).flat_map(|b| &b.actions) {
+    let all = all.flat_map(|b| b.values()).chain(config.triggers.values());
+    for action in all.flat_map(|b| &b.actions) {
         if let Action::EnterMode(name) = action
             && !config.modes.contains_key(name)
         {

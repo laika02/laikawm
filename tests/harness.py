@@ -54,9 +54,10 @@ class VirtualInput:
     """
 
     # libwayland insists that clients allocate ids without gaps.
-    SEAT, KB_MANAGER, PTR_MANAGER, KEYBOARD, POINTER = 4, 5, 6, 7, 8
+    SEAT, KB_MANAGER, KEYBOARD, PTR_MANAGER, POINTER = 4, 5, 6, 7, 8
 
-    def __init__(self, path, size):
+    def __init__(self, path, size=None):
+        """Without a size, only a keyboard."""
         self.size = size
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(5)
@@ -66,18 +67,22 @@ class VirtualInput:
         for interface, ident in [
             ("wl_seat", self.SEAT),
             ("zwp_virtual_keyboard_manager_v1", self.KB_MANAGER),
-            ("zwlr_virtual_pointer_manager_v1", self.PTR_MANAGER),
         ]:
-            raw = interface.encode() + b"\0"
-            body = struct.pack("II", names[interface], len(raw)) + raw.ljust(-(-len(raw) // 4) * 4, b"\0")
-            self.send(2, 0, body + struct.pack("II", 1, ident))
+            self.bind(names, interface, ident)
         self.send(self.KB_MANAGER, 0, struct.pack("II", self.SEAT, self.KEYBOARD))
-        self.send(self.PTR_MANAGER, 0, struct.pack("II", self.SEAT, self.POINTER))
+        if size:
+            self.bind(names, "zwlr_virtual_pointer_manager_v1", self.PTR_MANAGER)
+            self.send(self.PTR_MANAGER, 0, struct.pack("II", self.SEAT, self.POINTER))
         keymap = us_keymap()
         fd = os.memfd_create("keymap")
         os.write(fd, keymap)
         self.send(self.KEYBOARD, 0, struct.pack("II", 1, len(keymap)), fd)
-        self.roundtrip(9)
+        self.roundtrip(9 if size else 7)
+
+    def bind(self, names, interface, ident):
+        raw = interface.encode() + b"\0"
+        body = struct.pack("II", names[interface], len(raw)) + raw.ljust(-(-len(raw) // 4) * 4, b"\0")
+        self.send(2, 0, body + struct.pack("II", 1, ident))
 
     def send(self, obj, opcode, body=b"", fd=None):
         message = struct.pack("II", obj, (len(body) + 8) << 16 | opcode) + body
@@ -277,10 +282,11 @@ class Session:
 
         return wait(f"{count} settled windows", probe)
 
-    def screenshot(self, name):
+    def screenshot(self, name, env=None):
+        """What the host shows, or with `inner_env` what laikawm captures."""
         path = self.work / f"{name}.ppm"
         cmd = ["grim", "-t", "ppm", path]
-        subprocess.run(cmd, env=self.env | self.host_env, check=True, timeout=10)
+        subprocess.run(cmd, env=self.env | (env or self.host_env), check=True, timeout=10)
         magic, size, depth, pixels = path.read_bytes().split(b"\n", 3)
         assert (magic, depth) == (b"P6", b"255")
         width, _ = map(int, size.split())

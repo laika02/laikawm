@@ -1,0 +1,692 @@
+//! Runs laikawm on the display hardware: DRM/KMS, libinput and libseat.
+//!
+//! One GPU drives everything. Each output has its own redraw cycle, paced by
+//! its page flips; an output nothing changes on is left alone.
+
+use std::{collections::HashMap, path::Path, time::Duration};
+
+use anyhow::{Context, Result, anyhow, bail};
+use smithay::{
+    backend::{
+        allocator::{
+            Fourcc,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
+            VrrSupport,
+            compositor::{FrameFlags, PrimaryPlaneElement},
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+        },
+        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::gles::GlesRenderer,
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
+    },
+    desktop::utils::OutputPresentationFeedback,
+    output::{Mode, Output, PhysicalProperties},
+    reexports::{
+        calloop::{
+            LoopHandle,
+            timer::{TimeoutAction, Timer},
+        },
+        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
+        rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    },
+    utils::{DeviceFd, Transform},
+    wayland::presentation::Refresh,
+};
+use smithay_drm_extras::{display_info, drm_scanner::DrmScanner};
+use wm_config::{OutputConfig, Pointer};
+
+use crate::{outputs::Identity, render::OutputElement, state::State};
+
+/// 10-bit formats would leave client buffers of the common 8-bit formats
+/// ineligible for direct scanout.
+const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+/// Pause before trying again after the hardware refused a frame.
+const RETRY: Duration = Duration::from_millis(100);
+
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type Feedback = Option<OutputPresentationFeedback>;
+type Manager = DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>;
+
+pub struct Native {
+    pub renderer: GlesRenderer,
+    session: LibSeatSession,
+    libinput: Libinput,
+    devices: Vec<InputDevice>,
+    // Outputs must go before the manager they belong to.
+    monitors: HashMap<crtc::Handle, Monitor>,
+    manager: Manager,
+    scanner: DrmScanner,
+    /// Whether our virtual terminal is the one in front.
+    active: bool,
+    pub powered: bool,
+}
+
+/// An output that is being driven.
+struct Monitor {
+    name: String,
+    connector: connector::Handle,
+    mode: DrmMode,
+    drm: DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
+    /// Something changed since the last frame.
+    wanted: bool,
+    /// A frame is on its way to the screen.
+    flipping: bool,
+    /// That frame shows the lock screen and nothing else.
+    flipping_locked: bool,
+    /// A timer will answer frame callbacks, as no page flip is going to.
+    pacing: bool,
+}
+
+/// Opens the seat, the GPU and the input devices. Outputs come up later, in
+/// [`State::scan_outputs`].
+pub fn init(handle: &LoopHandle<'static, State>) -> Result<Native> {
+    let (mut session, notifier) = LibSeatSession::new().map_err(|e| {
+        anyhow!("cannot take over the seat ({e}); start laikawm from a text console")
+    })?;
+    let seat = session.seat();
+    let path = match std::env::var_os("LAIKAWM_DRM_DEVICE") {
+        Some(path) => path.into(),
+        None => primary_gpu(&seat)?
+            .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
+            .context("no GPU found")?,
+    };
+    // Mode setting needs the primary node, whichever one was named.
+    let node = DrmNode::from_path(&path).with_context(|| format!("{}", path.display()))?;
+    let node = node.node_with_type(NodeType::Primary).and_then(Result::ok).unwrap_or(node);
+    let path = node.dev_path().unwrap_or(path);
+    tracing::info!("using {}", path.display());
+
+    let (manager, renderer) = open_gpu(&mut session, handle, &path)?;
+
+    let mut libinput =
+        Libinput::new_with_udev::<LibinputSessionInterface<_>>(session.clone().into());
+    libinput.udev_assign_seat(&seat).map_err(|()| anyhow!("libinput: no seat '{seat}'"))?;
+    handle
+        .insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, state| {
+            match &event {
+                InputEvent::DeviceAdded { device } => state.input_device_added(device.clone()),
+                InputEvent::DeviceRemoved { device } => {
+                    if let Some(native) = state.backend.native() {
+                        native.devices.retain(|d| d != device);
+                    }
+                }
+                _ => {}
+            }
+            state.process_input(event);
+        })
+        .map_err(|e| anyhow!("input source: {e}"))?;
+    handle
+        .insert_source(notifier, |event, _, state| match event {
+            SessionEvent::PauseSession => state.session_paused(),
+            SessionEvent::ActivateSession => state.session_resumed(),
+        })
+        .map_err(|e| anyhow!("session source: {e}"))?;
+    let udev = UdevBackend::new(&seat).context("udev")?;
+    let device_id = node.dev_id();
+    handle
+        .insert_source(udev, move |event, _, state| match event {
+            // Connectors changed: plugged in, unplugged, or a dock did both.
+            UdevEvent::Changed { device_id: id } if id == device_id => state.scan_outputs(),
+            UdevEvent::Removed { device_id: id } if id == device_id => {
+                tracing::error!("the GPU is gone");
+            }
+            _ => {}
+        })
+        .map_err(|e| anyhow!("udev source: {e}"))?;
+
+    Ok(Native {
+        renderer,
+        active: session.is_active(),
+        session,
+        libinput,
+        devices: Vec::new(),
+        monitors: HashMap::new(),
+        manager,
+        scanner: DrmScanner::new(),
+        powered: true,
+    })
+}
+
+fn open_gpu(
+    session: &mut LibSeatSession,
+    handle: &LoopHandle<'static, State>,
+    path: &Path,
+) -> Result<(Manager, GlesRenderer)> {
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = session.open(path, flags).map_err(|e| anyhow!("opening the GPU: {e}"))?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    // Start from a clean slate, whatever the console or another compositor
+    // left behind.
+    let (drm, notifier) = DrmDevice::new(fd.clone(), true).context("DRM")?;
+    let gbm = GbmDevice::new(fd).context("GBM")?;
+    // SAFETY: the display keeps its own reference to the GBM device.
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.context("EGL")?;
+    let device = EGLDevice::device_for_display(&display).context("EGL device")?;
+    if device.is_software() {
+        bail!("{} has no hardware acceleration", path.display());
+    }
+    let render_node = device.try_get_render_node().ok().flatten();
+    let context =
+        EGLContext::new_with_priority(&display, ContextPriority::High).context("EGL context")?;
+    // SAFETY: the context is current nowhere else; only the renderer uses it.
+    let renderer = unsafe { GlesRenderer::new(context) }.context("OpenGL ES")?;
+    handle
+        .insert_source(notifier, |event, metadata, state| match event {
+            DrmEvent::VBlank(crtc) => state.page_flipped(crtc, metadata.take()),
+            DrmEvent::Error(e) => tracing::error!("DRM: {e}"),
+        })
+        .map_err(|e| anyhow!("DRM source: {e}"))?;
+    let usage = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+    let formats = renderer.egl_context().dmabuf_render_formats().clone();
+    let manager = DrmOutputManager::new(
+        drm,
+        GbmAllocator::new(gbm.clone(), usage),
+        GbmFramebufferExporter::new(gbm.clone(), render_node.into()),
+        Some(gbm),
+        COLOR_FORMATS,
+        formats,
+    );
+    Ok((manager, renderer))
+}
+
+impl Native {
+    pub fn is_showing(&self) -> bool {
+        self.active && self.powered
+    }
+
+    pub fn queue_redraw(&mut self) {
+        for monitor in self.monitors.values_mut() {
+            monitor.wanted = true;
+        }
+    }
+
+    pub fn change_vt(&mut self, number: i32) {
+        if let Err(e) = self.session.change_vt(number) {
+            tracing::warn!("switching to virtual terminal {number}: {e}");
+        }
+    }
+
+    /// The GPU's explicit-synchronisation capable handle.
+    pub fn drm_fd(&self) -> DrmDeviceFd {
+        self.manager.device().device_fd().clone()
+    }
+
+    /// Lights Caps Lock and friends on every keyboard.
+    pub fn set_leds(&mut self, leds: smithay::input::keyboard::LedState) {
+        for device in &mut self.devices {
+            if device.has_capability(DeviceCapability::Keyboard) {
+                device.led_update(leds.into());
+            }
+        }
+    }
+
+    fn monitor_named(&mut self, name: &str) -> Option<&mut Monitor> {
+        self.monitors.values_mut().find(|m| m.name == name)
+    }
+}
+
+/// Applies settings to a device. Settings it lacks are skipped.
+fn configure_device(device: &mut InputDevice, touchpad: &Pointer, mouse: &Pointer) {
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+    // As libinput's own tools do: only touchpads can tap.
+    let is_touchpad = device.config_tap_finger_count() > 0;
+    let want = if is_touchpad { touchpad } else { mouse };
+    let default_scroll = device.config_scroll_default_natural_scroll_enabled();
+    let _ = device
+        .config_scroll_set_natural_scroll_enabled(want.natural_scroll.unwrap_or(default_scroll));
+    let default_middle = device.config_middle_emulation_default_enabled();
+    let _ =
+        device.config_middle_emulation_set_enabled(want.middle_emulation.unwrap_or(default_middle));
+    let default_left = device.config_left_handed_default();
+    let _ = device.config_left_handed_set(want.left_handed.unwrap_or(default_left));
+    let default_speed = device.config_accel_default_speed();
+    let _ = device.config_accel_set_speed(want.accel_speed.unwrap_or(default_speed));
+    let profile = match want.flat {
+        Some(true) => Some(AccelProfile::Flat),
+        Some(false) => Some(AccelProfile::Adaptive),
+        None => device.config_accel_default_profile(),
+    };
+    if let Some(profile) = profile {
+        let _ = device.config_accel_set_profile(profile);
+    }
+    if is_touchpad {
+        let default_tap = device.config_tap_default_enabled();
+        let _ = device.config_tap_set_enabled(want.tap.unwrap_or(default_tap));
+        let default_drag = device.config_tap_default_drag_enabled();
+        let _ = device.config_tap_set_drag_enabled(want.tap_drag.unwrap_or(default_drag));
+        let default_dwt = device.config_dwt_default_enabled();
+        let _ = device.config_dwt_set_enabled(want.disable_while_typing.unwrap_or(default_dwt));
+    }
+}
+
+fn mode_of(mode: DrmMode) -> Mode {
+    Mode::from(mode)
+}
+
+/// The mode a configuration asks for, or else the display's preferred one.
+fn choose_mode(connector: &connector::Info, config: Option<&OutputConfig>) -> Option<DrmMode> {
+    let modes = connector.modes();
+    if let Some((w, h, refresh)) = config.and_then(|c| c.mode) {
+        let fitting = modes.iter().filter(|m| mode_of(**m).size == (w, h).into());
+        let found = match refresh {
+            Some(hz) => fitting.min_by_key(|m| (mode_of(**m).refresh - (hz * 1000.0) as i32).abs()),
+            None => fitting.max_by_key(|m| mode_of(**m).refresh),
+        };
+        if let Some(mode) = found {
+            return Some(*mode);
+        }
+        tracing::warn!("no mode {w}x{h}; using the preferred one");
+    }
+    let preferred = modes.iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED));
+    preferred.or(modes.first()).copied()
+}
+
+fn transform_of(degrees: u32) -> Transform {
+    match degrees {
+        90 => Transform::_90,
+        180 => Transform::_180,
+        270 => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+/// 2 for panels so dense that everything would be tiny otherwise.
+fn default_scale(mode: Mode, physical_mm: (u32, u32)) -> f64 {
+    let dense = physical_mm.0 > 0 && mode.size.w as f64 / physical_mm.0 as f64 * 25.4 > 192.0;
+    if dense { 2.0 } else { 1.0 }
+}
+
+impl State {
+    fn output_config(&self, name: &str, identity: &Identity) -> Option<&OutputConfig> {
+        let full = format!("{} {} {}", identity.make, identity.model, identity.serial);
+        let outputs = &self.settings.current.outputs;
+        // The connector is the more specific way to put it.
+        outputs.iter().find(|o| o.name == name).or(outputs.iter().find(|o| o.name == full))
+    }
+
+    /// Brings outputs in line with what is plugged in and configured.
+    pub fn scan_outputs(&mut self) {
+        let Some(native) = self.backend.native().filter(|n| n.active) else {
+            return;
+        };
+        let device = native.manager.device();
+        if let Err(e) = native.scanner.scan_connectors(device) {
+            tracing::warn!("looking for displays: {e}");
+            return;
+        }
+        let connected: Vec<_> = native
+            .scanner
+            .crtcs()
+            .filter(|(info, _)| info.state() == connector::State::Connected)
+            .map(|(info, crtc)| (info.clone(), crtc))
+            .collect();
+
+        let mut wanted = Vec::new();
+        for (info, crtc) in connected {
+            let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+            let display = self
+                .backend
+                .native()
+                .and_then(|n| display_info::for_connector(n.manager.device(), info.handle()));
+            let text = |s: Option<String>| s.unwrap_or_else(|| "Unknown".into());
+            let identity = Identity {
+                make: text(display.as_ref().and_then(|d| d.make())),
+                model: text(display.as_ref().and_then(|d| d.model())),
+                serial: text(display.as_ref().and_then(|d| d.serial())),
+                size_mm: info.size().unwrap_or_default(),
+                subpixel: info.subpixel().into(),
+            };
+            let config = self.output_config(&name, &identity).cloned();
+            if config.as_ref().is_some_and(|c| !c.enabled) {
+                continue;
+            }
+            match choose_mode(&info, config.as_ref()) {
+                Some(mode) => wanted.push((name, info, crtc, identity, config, mode)),
+                None => tracing::warn!("{name} offers no display modes"),
+            }
+        }
+
+        // Take down what is gone, disabled or moved to another pipe.
+        let Some(native) = self.backend.native() else { return };
+        let stale: Vec<_> = native
+            .monitors
+            .iter()
+            .filter(|(crtc, m)| {
+                !wanted.iter().any(|w| w.2 == **crtc && w.1.handle() == m.connector)
+            })
+            .map(|(crtc, m)| (*crtc, m.name.clone()))
+            .collect();
+        for (crtc, name) in stale {
+            if let Some(native) = self.backend.native() {
+                native.monitors.remove(&crtc);
+            }
+            if let Some(id) = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id) {
+                self.disconnect_output(id);
+            }
+        }
+
+        // Displays without a configured position line up to the right.
+        let mut next_x = 0;
+        wanted.sort_by_key(|w| w.4.as_ref().and_then(|c| c.position).is_none());
+        for (name, info, crtc, identity, config, mode) in wanted {
+            let wl_mode = mode_of(mode);
+            let scale = config.as_ref().and_then(|c| c.scale);
+            let scale = scale.unwrap_or_else(|| default_scale(wl_mode, identity.size_mm));
+            let transform = transform_of(config.as_ref().map_or(0, |c| c.rotation));
+            let at = config.as_ref().and_then(|c| c.position).unwrap_or((next_x, 0));
+            let known = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id);
+            match known {
+                Some(id) => self.configure_output(id, wl_mode, scale, transform, at),
+                None => self.connect_output(&name, identity, wl_mode, scale, transform, at),
+            }
+            let Some(screen) = self.screens.iter().find(|s| s.output.name() == name) else {
+                continue;
+            };
+            next_x = next_x.max(screen.rect().x + screen.rect().w);
+            let (id, output) = (screen.id, screen.output.clone());
+            let vrr = config.as_ref().is_some_and(|c| c.vrr);
+            if let Err(e) = self.drive(name.clone(), &info, crtc, mode, &output, vrr) {
+                tracing::error!("cannot use {name}: {e:#}");
+                self.disconnect_output(id);
+            }
+        }
+        self.outputs_changed();
+        self.queue_redraw();
+    }
+
+    /// Starts showing frames on a display, or changes its mode.
+    fn drive(
+        &mut self,
+        name: String,
+        info: &connector::Info,
+        crtc: crtc::Handle,
+        mode: DrmMode,
+        output: &Output,
+        vrr: bool,
+    ) -> Result<()> {
+        let Some(native) = self.backend.native() else {
+            bail!("not running on hardware");
+        };
+        let blank = DrmOutputRenderElements::<GlesRenderer, OutputElement>::default();
+        if let Some(monitor) = native.monitors.get_mut(&crtc) {
+            if monitor.mode != mode {
+                monitor
+                    .drm
+                    .use_mode(mode, &mut native.renderer, &blank)
+                    .map_err(|e| anyhow!("changing the mode: {e}"))?;
+                monitor.mode = mode;
+            }
+            monitor.drm.reset_buffers();
+        } else {
+            let drm = native
+                .manager
+                .lock()
+                .initialize_output(
+                    crtc,
+                    mode,
+                    &[info.handle()],
+                    output,
+                    None,
+                    &mut native.renderer,
+                    &blank,
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+            let monitor = Monitor {
+                name,
+                connector: info.handle(),
+                mode,
+                drm,
+                wanted: true,
+                flipping: false,
+                flipping_locked: false,
+                pacing: false,
+            };
+            native.monitors.insert(crtc, monitor);
+        }
+        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        let result = monitor.drm.with_compositor(|c| {
+            let supported = c.vrr_supported(info.handle())?;
+            if vrr && supported == VrrSupport::NotSupported {
+                tracing::warn!("this display has no variable refresh rate");
+            }
+            c.use_vrr(vrr && supported != VrrSupport::NotSupported)
+        });
+        if let Err(e) = result
+            && vrr
+        {
+            tracing::warn!("variable refresh rate: {e}");
+        }
+        Ok(())
+    }
+
+    fn input_device_added(&mut self, mut device: InputDevice) {
+        let leds = self.seat.get_keyboard().map(|k| k.led_state());
+        let config = &self.settings.current;
+        configure_device(&mut device, &config.touchpad, &config.mouse);
+        if let Some(leds) = leds.filter(|_| device.has_capability(DeviceCapability::Keyboard)) {
+            device.led_update(leds.into());
+        }
+        if let Some(native) = self.backend.native() {
+            native.devices.push(device);
+        }
+    }
+
+    /// Applies changed settings for input devices and displays.
+    pub fn reconfigure_hardware(&mut self) {
+        let config = &self.settings.current;
+        let Some(native) = self.backend.native() else { return };
+        for device in &mut native.devices {
+            configure_device(device, &config.touchpad, &config.mouse);
+        }
+        self.scan_outputs();
+    }
+
+    /// Another virtual terminal comes to the front.
+    fn session_paused(&mut self) {
+        tracing::info!("session paused");
+        // Releases will go to whoever has the keyboard then.
+        self.release_input();
+        if let Some(native) = self.backend.native() {
+            native.active = false;
+            native.libinput.suspend();
+            native.manager.pause();
+        }
+    }
+
+    fn session_resumed(&mut self) {
+        tracing::info!("session resumed");
+        let Some(native) = self.backend.native() else { return };
+        if native.libinput.resume().is_err() {
+            tracing::error!("cannot take back the input devices");
+        }
+        if let Err(e) = native.manager.lock().activate(false) {
+            tracing::error!("cannot take back the display: {e}");
+        }
+        native.active = true;
+        native.powered = true;
+        for monitor in native.monitors.values_mut() {
+            // Whatever was under way will never be reported as done.
+            monitor.flipping = false;
+            monitor.wanted = true;
+        }
+        self.activity();
+        // Displays may have come and gone meanwhile.
+        self.scan_outputs();
+    }
+
+    /// Switches all displays on or off, keeping everything else as it is.
+    pub fn power_outputs(&mut self, on: bool) {
+        let Some(native) = self.backend.native().filter(|n| n.powered != on && n.active) else {
+            return;
+        };
+        native.powered = on;
+        for monitor in native.monitors.values_mut() {
+            monitor.wanted = true;
+            if !on && let Err(e) = monitor.drm.with_compositor(|c| c.clear()) {
+                tracing::warn!("switching {} off: {e}", monitor.name);
+            }
+        }
+    }
+
+    /// Draws every output that needs it and is ready for it. Runs after each
+    /// batch of events, so that one frame shows all of their effects.
+    pub fn draw_monitors(&mut self) {
+        let Some(native) = self.backend.native().filter(|n| n.is_showing()) else {
+            return;
+        };
+        let due: Vec<_> = native
+            .monitors
+            .iter()
+            .filter(|(_, m)| m.wanted && !m.flipping)
+            .map(|(crtc, m)| (*crtc, m.name.clone()))
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        for (crtc, name) in due {
+            let index = self.screens.iter().position(|s| s.output.name() == name);
+            if let Some(index) = index
+                && let Err(e) = self.draw_monitor(crtc, index)
+            {
+                tracing::warn!("drawing on {name}: {e:#}");
+                self.retry_later();
+            }
+        }
+        self.serve_captures();
+        self.popups.cleanup();
+    }
+
+    fn retry_later(&mut self) {
+        let timer = Timer::from_duration(RETRY);
+        let armed = self.loop_handle.insert_source(timer, |_, _, state| {
+            state.queue_redraw();
+            TimeoutAction::Drop
+        });
+        if let Err(e) = armed {
+            tracing::error!("cannot retry drawing: {e}");
+        }
+    }
+
+    fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
+        let elements = self.output_elements(index, (0, 0).into(), true);
+        let background = self.clear_color();
+        let locked = self.lock.is_active();
+        let id = self.screens[index].id;
+        let Some(native) = self.backend.native() else { return Ok(()) };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        monitor.wanted = false;
+
+        let flags =
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let frame = monitor
+            .drm
+            .render_frame(&mut native.renderer, &elements, background, flags)
+            .map_err(|e| anyhow!("render: {e}"))?;
+        // Displays that take no fence must not see a half-finished image.
+        if frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+        {
+            let _ = element.sync.wait();
+        }
+        let (unchanged, states) = (frame.is_empty, frame.states);
+        if unchanged {
+            // Nothing will be flipped, so nothing paces us: answer frame
+            // callbacks one refresh later, or clients would spin.
+            if !std::mem::replace(&mut monitor.pacing, true) {
+                let refresh = Duration::from_secs_f64(
+                    1000.0 / mode_of(monitor.mode).refresh.max(1000) as f64,
+                );
+                let timer = Timer::from_duration(refresh);
+                let armed = self.loop_handle.insert_source(timer, move |_, _, state| {
+                    if let Some(native) = state.backend.native()
+                        && let Some(monitor) = native.monitors.get_mut(&crtc)
+                    {
+                        monitor.pacing = false;
+                    }
+                    state.send_frames(id);
+                    TimeoutAction::Drop
+                });
+                if armed.is_err() {
+                    monitor.pacing = false;
+                }
+            }
+            if locked {
+                self.lock_shown(id);
+            }
+            return Ok(());
+        }
+        let feedback = self.presentation_feedback(index, &states);
+        let Some(native) = self.backend.native() else { return Ok(()) };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
+        (monitor.flipping, monitor.flipping_locked) = (true, locked);
+        self.send_frames(id);
+        Ok(())
+    }
+
+    /// The hardware now shows the frame queued last.
+    fn page_flipped(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
+        let now = self.clock.now();
+        let Some(native) = self.backend.native() else { return };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else { return };
+        monitor.flipping = false;
+        let locked = std::mem::take(&mut monitor.flipping_locked);
+        match monitor.drm.frame_submitted() {
+            Ok(Some(Some(mut feedback))) => {
+                let time = metadata.as_ref().and_then(|m| match m.time {
+                    DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
+                    _ => None,
+                });
+                let flags = match time {
+                    Some(_) => Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
+                    None => Kind::Vsync,
+                };
+                let mode = mode_of(monitor.mode);
+                let refresh = Duration::from_secs_f64(1000.0 / mode.refresh.max(1000) as f64);
+                let sequence = metadata.map_or(0, |m| m.sequence as u64);
+                let time = time.map_or(now, Into::into);
+                feedback.presented(time, Refresh::fixed(refresh), sequence, flags);
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
+        }
+        let name = monitor.name.clone();
+        if locked
+            && let Some(id) = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id)
+        {
+            self.lock_shown(id);
+        }
+    }
+
+    /// Whether variable refresh is on for an output, for diagnostics.
+    pub fn output_vrr(&mut self, name: &str) -> bool {
+        let native = self.backend.native();
+        native
+            .and_then(|n| n.monitor_named(name))
+            .is_some_and(|m| m.drm.with_compositor(|c| c.vrr_enabled()))
+    }
+}
+
+impl Identity {
+    pub fn properties(self) -> PhysicalProperties {
+        PhysicalProperties {
+            size: (self.size_mm.0 as i32, self.size_mm.1 as i32).into(),
+            subpixel: self.subpixel,
+            make: self.make,
+            model: self.model,
+            serial_number: self.serial,
+        }
+    }
+}

@@ -12,9 +12,11 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        keyboard::LedState,
         pointer::{CursorImageStatus, Focus},
         tablet::TabletSeatHandler,
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -27,7 +29,7 @@ use smithay::{
             },
         },
     },
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -37,7 +39,6 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
         selection::{
             SelectionHandler,
             data_device::{
@@ -70,6 +71,7 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         self.announce_scale(surface);
+        self.watch_buffer_readiness(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -93,6 +95,12 @@ impl CompositorHandler for State {
         }
         self.queue_redraw();
     }
+
+    fn destroyed(&mut self, _surface: &WlSurface) {
+        // Also when its client died, which nothing else may report: the last
+        // picture of a lock screen or cursor must not stay behind.
+        self.queue_redraw();
+    }
 }
 
 impl XdgShellHandler for State {
@@ -106,12 +114,12 @@ impl XdgShellHandler for State {
         self.unmapped.push(UnmappedWindow { window, zoom: None });
     }
 
-    fn title_changed(&mut self, _surface: ToplevelSurface) {
-        self.events_dirty = true;
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.identity_changed(&surface);
     }
 
-    fn app_id_changed(&mut self, _surface: ToplevelSurface) {
-        self.events_dirty = true;
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.identity_changed(&surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -147,6 +155,9 @@ impl XdgShellHandler for State {
         let Some(seat) = Seat::<State>::from_resource(&seat) else {
             return;
         };
+        if self.lock.is_active() {
+            return;
+        }
         let popup = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
@@ -277,15 +288,11 @@ impl SeatHandler for State {
         if self.drag.is_some() {
             return;
         }
-        // The host draws the cursor. Client-supplied cursor surfaces are not
-        // forwarded yet and show as the default arrow.
-        let window = self.backend.window.window();
-        window.set_cursor_visible(!matches!(image, CursorImageStatus::Hidden));
-        let icon = match image {
-            CursorImageStatus::Named(icon) => icon,
-            _ => Default::default(),
-        };
-        window.set_cursor(icon.into());
+        self.set_cursor(image);
+    }
+
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.leds_changed(leds);
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
@@ -301,7 +308,7 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        match self.backend.window.renderer().import_dmabuf(&dmabuf, None) {
+        match self.backend.renderer().import_dmabuf(&dmabuf, None) {
             Ok(_) => {
                 let _ = notifier.successful::<State>();
             }
@@ -317,7 +324,7 @@ impl WaylandDndGrabHandler for State {
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
-        _icon: Option<WlSurface>,
+        icon: Option<WlSurface>,
         seat: Seat<Self>,
         serial: Serial,
         kind: GrabType,
@@ -325,6 +332,7 @@ impl WaylandDndGrabHandler for State {
         let start = seat.get_pointer().and_then(|p| Some((p.grab_start_data()?, p)));
         match (kind, start) {
             (GrabType::Pointer, Some((start, pointer))) => {
+                self.dnd_icon = icon;
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
             }
@@ -362,8 +370,27 @@ impl FractionalScaleHandler for State {
 impl TabletSeatHandler for State {
     type ToolFocus = WlSurface;
 }
-impl DndGrabHandler for State {}
-impl PointerConstraintsHandler for State {}
-impl OutputHandler for State {}
+impl DndGrabHandler for State {
+    fn dropped(
+        &mut self,
+        _target: Option<smithay::input::dnd::DndTarget<'_, Self>>,
+        _validated: bool,
+        _seat: Seat<Self>,
+        _location: Point<f64, Logical>,
+    ) {
+        self.dnd_icon = None;
+        self.queue_redraw();
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>, _location: Point<f64, Logical>) {
+        self.dnd_icon = None;
+        self.queue_redraw();
+    }
+}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: Output, wl_output: WlOutput) {
+        self.workspace_output_bound(&output, &wl_output);
+    }
+}
 
 smithay::delegate_dispatch2!(State);

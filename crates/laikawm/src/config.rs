@@ -19,7 +19,7 @@ use smithay::{
 };
 use wm_config::{Binds, Config, Keyboard, ModKey};
 
-use crate::state::State;
+use crate::{cursor::Cursors, state::State};
 
 /// Editors save in several steps; wait for them to finish.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -124,12 +124,21 @@ impl State {
         self.model.set_cross_outputs(config.focus_crosses_outputs);
         self.settings.current = config;
         self.settings.resolve_binds();
+        let new = &self.settings.current;
+        self.cursors = Cursors::new(new.cursor_theme.as_deref(), new.cursor_size);
+        self.refresh_looks();
         self.stop_repeat();
         if self.mode.is_some() && !self.settings.binds.contains_key(&self.mode) {
             self.mode = None;
         }
         self.watch_config();
         self.sync();
+        // These also start damage tracking afresh, for changed styles.
+        if self.backend.is_native() {
+            self.reconfigure_hardware();
+        } else {
+            self.arrange_nested_outputs();
+        }
         Ok(())
     }
 

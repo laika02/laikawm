@@ -41,6 +41,51 @@ fn split_next_applies_once() {
     assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
 }
 
+#[test]
+fn toggled_split_goes_the_other_way() {
+    let mut m = model();
+    m.add_window();
+    let toggle = |m: &mut Model| m.apply(&Command::ToggleSplitNext {}).unwrap();
+    toggle(&mut m);
+    let b = m.add_window();
+    assert_eq!(rect(&m, b), Rect::new(0, 300, 1000, 300));
+    // Twice is back to normal.
+    toggle(&mut m);
+    toggle(&mut m);
+    let c = m.add_window();
+    assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
+}
+
+#[test]
+fn next_and_previous_workspace_wrap_around() {
+    let mut m = model();
+    for n in [2, 5, 9] {
+        select(&mut m, n);
+        m.add_window();
+    }
+    let mut go = |command: Command| {
+        m.apply(&command).unwrap();
+        m.active_workspace().0
+    };
+    assert_eq!(go(Command::NextWorkspace {}), 2);
+    assert_eq!(go(Command::NextWorkspace {}), 5);
+    assert_eq!(go(Command::PreviousWorkspace {}), 2);
+    assert_eq!(go(Command::PreviousWorkspace {}), 9);
+}
+
+#[test]
+fn set_floating_is_idempotent() {
+    let mut m = model();
+    let a = m.add_window();
+    let float = Command::SetFloating { floating: true };
+    assert_eq!(m.apply(&float).unwrap(), Outcome::Changed);
+    assert_eq!(m.apply(&float).unwrap(), Outcome::Unchanged);
+    m.set_sticky(a, true);
+    assert!(m.is_sticky(a));
+    m.apply(&Command::SetFloating { floating: false }).unwrap();
+    assert!(!m.is_sticky(a), "tiles are never sticky");
+}
+
 /// PROJECT.md §4.3: the key names the divider's motion, not the window's.
 #[test]
 fn resize_moves_divider_the_same_way_from_both_sides() {
@@ -658,6 +703,10 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Command::MoveToScratchpad {}),
         Just(Command::ToggleScratchpad {}),
         Just(Command::ToggleScratchpad {}),
+        Just(Command::ToggleSplitNext {}),
+        Just(Command::NextWorkspace {}),
+        Just(Command::PreviousWorkspace {}),
+        any::<bool>().prop_map(|floating| Command::SetFloating { floating }),
     ];
     let command = prop_oneof![
         3 => simple,
