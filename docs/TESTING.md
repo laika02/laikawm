@@ -21,10 +21,10 @@ python3 tests/nested_capture.py target/debug    # recordings, frame after frame
 The end-to-end tests start a private headless labwc, run laikawm in it with
 real clients, and drive it with a virtual keyboard and pointer. They need
 `labwc`, `wlr-randr`, `alacritty`, `grim`, Python 3 and a GPU render node; the desktop one
-also gtk-session-lock and waybar, the X11 one xwayland-satellite and tkinter; the second
-PyGObject with GTK 3 and `wl-clipboard`, the third waybar, awww and
-gtk-layer-shell, the fourth GTK 3, the
-fifth GTK 3 and waybar. They are independent and may run at
+also gtk-session-lock, the X11 one xwayland-satellite and tkinter; the second
+PyGObject with GTK 3 and `wl-clipboard`, the third awww and
+gtk-layer-shell, the fourth and
+fifth GTK 3. `tests/bar.py` is the bar they use. They are independent and may run at
 the same time; each takes about 10 seconds. `tests/harness.py` has the shared
 parts. `--keep DIR` saves logs and the last screenshot. They check
 pixels as well as IPC state, and fail if laikawm logs an error.

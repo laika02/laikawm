@@ -9,7 +9,7 @@
 | wl_output, xdg-output | Advertised; one output |
 | xdg-shell | Exercised: toplevels, popups with grabs, client move, maximize, fullscreen. Client-requested resize untested; minimize ignored on purpose |
 | xdg-decoration | Always server-side; the only decoration is a border |
-| wlr-layer-shell | Exercised with waybar, awww, a launcher with exclusive keyboard access and a background-layer popup |
+| wlr-layer-shell | Exercised with `tests/bar.py`, awww, a launcher with exclusive keyboard access and a background-layer popup |
 | linux-dmabuf (v4 feedback when a render node is found) | Advertised; not separately verified |
 | fractional-scale, viewporter | Exercised at scale 1.5 and 2 |
 | cursor-shape | Advertised; shapes shown by the host cursor |
@@ -18,7 +18,7 @@
 | wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
 | ext-session-lock | Exercised with a gtk-session-lock client, including its crash, and gtklock |
 | ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite |
-| ext-workspace | Exercised with waybar |
+| ext-workspace | Exercised with `tests/bar.py`, and earlier waybar |
 | virtual-keyboard | Exercised |
 | X11 | Exercised through xwayland-satellite |
 | ext-foreign-toplevel-list, xdg-activation, ext-idle-notify, idle-inhibit | Advertised; untested |

@@ -6,7 +6,6 @@
 Like nested_shell.py, but also needs gtk-session-lock and wl-clipboard.
 """
 
-import json
 import pathlib
 import signal
 import subprocess
@@ -87,17 +86,7 @@ def virtual_keyboard(t):
 
 
 def workspace_buttons(t):
-    config = t.work / "waybar"
-    config.mkdir()
-    bar = {"layer": "top", "height": 30, "modules-left": ["ext/workspaces"]}
-    bar["ext/workspaces"] = {"on-click": "activate"}
-    (config / "config").write_text(json.dumps(bar))
-    (config / "style.css").write_text(
-        "* {min-height: 0; margin: 0; padding: 0; border: none; border-radius: 0; box-shadow: none}"
-        "#workspaces button {background: #0000ff; min-width: 40px; color: transparent}"
-        "#workspaces button.active {background: #00ff00}"
-    )
-    waybar = t.start("waybar", ["waybar"], **t.inner_env)
+    bar = t.bar("--workspaces")
     shown = lambda *colors: lambda: tuple(map(t.screenshot("buttons"), (5, 45), (5, 5))) == colors
     on, off = (0, 255, 0), (0, 0, 255)
     wait("one button", lambda: t.screenshot("buttons")(5, 5) == on)
@@ -106,8 +95,8 @@ def workspace_buttons(t):
     t.user.click(20, 15)
     wait("clicked", lambda: t.state()["workspaces"][0]["active"])
     t.settled(2, border=4)
-    waybar.terminate()
-    waybar.wait(5)
+    bar.terminate()
+    bar.wait(5)
     t.settled(2, border=4)
     step("a bar shows workspaces and switches between them")
 

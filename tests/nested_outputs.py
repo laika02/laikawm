@@ -3,7 +3,7 @@
 
     tests/nested_outputs.py BIN_DIR [--keep DIR]
 
-Needs sway, alacritty, grim, waybar and PyGObject with GTK 3.
+Needs sway, alacritty, grim and PyGObject with GTK 3.
 """
 
 import json
@@ -161,12 +161,7 @@ def hotplug(t, a_id, b_id):
 
 
 def bars(t, a_id, b_id):
-    config = t.work / "waybar"
-    config.mkdir()
-    bar = {"layer": "top", "height": 30, "modules-center": ["clock"]}
-    (config / "config").write_text(json.dumps(bar))
-    (config / "style.css").write_text("* {min-height: 0} window#waybar {background: #ff0000}")
-    waybar = t.start("waybar", ["waybar"], **t.inner_env)
+    bar = t.bar()
     below = lambda r: (r[0], r[1] + 30, r[2], r[3] - 30)
     at(t, a_id, below(LEFT))
     at(t, b_id, below(RIGHT))
@@ -184,7 +179,7 @@ def bars(t, a_id, b_id):
     at(t, a_id, below(LEFT))
     at(t, b_id, below(RIGHT))
     wait("both bars again", shown)
-    assert waybar.poll() is None
+    assert bar.poll() is None
     step("a bar on every output follows unplugging and replugging")
 
 

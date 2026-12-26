@@ -197,9 +197,8 @@ def swipes(t):
     for _ in range(4):
         swipe(dx=35)
 
-    def edges(name):
-        pixel = t.screenshot(name)
-        return [x for x in range(1280) if pixel(x, middle) in (FOCUSED, UNFOCUSED)]
+    borders = lambda pixel: [x for x in range(1280) if pixel(x, middle) in (FOCUSED, UNFOCUSED)]
+    edges = lambda name: borders(t.screenshot(name))
 
     seen = wait("the picture to follow", lambda: (e := edges("tracked")) and 1280 - 384 + 9 in e and e)
     assert active() == 1 and any(870 < x < 896 for x in seen), seen
@@ -237,11 +236,17 @@ def swipes(t):
         swipe(end=True)
         assert active() != home, "a flick"
         time.sleep(0.25)
-        before = seams(edges("on the way"))
+        # It goes on while the picture is taken, but not while that is read.
+        since = time.monotonic()
+        picture = t.screenshot("on the way")
         swipe(dx=-12 if back else 12)
+        slid = 1280 * (time.monotonic() - since) / 1.5
+        before = seams(borders(picture))
         held = wait("being held", lambda: (e := edges("held")) == edges("held") and e)
         assert before and seams(held), ("torn apart", back, before, held)
-        assert -400 < seams(held)[0] - before[0] <= 2, ("a jump", back, before, seams(held))
+        jump = seams(held)[0] - before[0]
+        assert -slid - 20 < jump <= 2, ("a jump", back, before, seams(held), slid)
+        print(f"    held after {-jump} of at most {slid:.0f} pixels", flush=True)
         # On from there, without a jump either.
         swipe(dx=-7 if back else 7)
         # What is left of the way, 1280 less or more of it, in 350 parts.

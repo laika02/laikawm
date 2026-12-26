@@ -3,10 +3,8 @@
 
     tests/nested_shell.py BIN_DIR [--keep DIR]
 
-Like nested_windows.py, but also needs waybar, awww and gtk-layer-shell.
+Like nested_windows.py, but also needs awww and gtk-layer-shell.
 """
-
-import json
 
 from harness import Gtk, center, main, rect_of, step, wait
 
@@ -23,17 +21,12 @@ def desktop(t):
     assert rect_of(t.window(a["id"])) == full
     step("awww fills the background without taking space")
 
-    config = t.work / "waybar"
-    config.mkdir()
-    bar = {"layer": "top", "height": BAR, "modules-center": ["clock"]}
-    (config / "config").write_text(json.dumps(bar))
-    (config / "style.css").write_text("* {min-height: 0} window#waybar {background: #ff0000}")
-    waybar = t.start("waybar", ["waybar"], **t.inner_env)
+    bar = t.bar()
     x, y, w, h = full
     wait("space for the bar", lambda: rect_of(t.window(a["id"])) == (x, y + BAR, w, h - BAR))
     t.settled(1)
     wait("bar", lambda: t.screenshot("bar")(100, 10) == (255, 0, 0))
-    step("waybar shows, and tiles make room")
+    step("a bar shows, and tiles make room")
 
     t.user.click(100, 10)
     assert t.focused() == a["id"]
@@ -45,7 +38,7 @@ def desktop(t):
     t.settled(1)
     step("fullscreen covers the bar")
 
-    waybar.terminate()
+    bar.terminate()
     wait("space back", lambda: rect_of(t.window(a["id"])) == full)
     step("tiles take the space back when the bar exits")
     return a["id"]

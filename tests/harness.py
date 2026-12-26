@@ -319,6 +319,11 @@ class Session:
             wait("awww", lambda: query().returncode == 0)
         subprocess.run(["awww", *map(str, command)], env=env, check=True, timeout=10)
 
+    def bar(self, *options):
+        """Starts tests/bar.py."""
+        script = pathlib.Path(__file__).with_name("bar.py")
+        return self.start("bar", [sys.executable, script, *options], **self.inner_env)
+
     def screenshot(self, name, env=None):
         """What the host shows, or with `inner_env` what laikawm captures."""
         path = self.work / f"{name}.ppm"
