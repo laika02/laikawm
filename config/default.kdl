@@ -1,0 +1,132 @@
+// laikawm's built-in configuration, used when you have none of your own.
+// To start from it:  laikactl config default > ~/.config/laikawm/config.kdl
+//
+// The language is KDL 2: booleans are #true and #false, comments use //.
+// Settings you leave out keep the values shown here, but key bindings are
+// not merged: once a config file exists, only its own bindings apply.
+// Changes take effect when you save. docs/CONFIGURATION.md has the details.
+
+layout {
+    gap-inner 6
+    gap-outer 8
+    split-ratio 0.5
+}
+
+appearance {
+    background "#14171c"
+    border {
+        width 2
+        focused "#89aabb"
+        unfocused "#353c46"
+    }
+}
+
+focus {
+    follows-mouse #false
+}
+
+input {
+    // "super" or "alt". Nested sessions use alt whatever this says, unless
+    // laikawm is started with --mod.
+    mod "super"
+    keyboard {
+        layout "us"
+        variant ""
+        options ""
+        repeat-delay 400
+        repeat-rate 30
+    }
+}
+
+binds {
+    Mod+Return { exec "sh" "-c" "exec ${TERMINAL:-alacritty}"; }
+    Mod+Q { window-close; }
+    Mod+Shift+E { quit; }
+    Mod+Shift+R { reload-config; }
+
+    Mod+H { focus "left"; }
+    Mod+J { focus "down"; }
+    Mod+K { focus "up"; }
+    Mod+L { focus "right"; }
+    Mod+Left { focus "left"; }
+    Mod+Down { focus "down"; }
+    Mod+Up { focus "up"; }
+    Mod+Right { focus "right"; }
+
+    // Reinsert beyond the neighbour.
+    Mod+Shift+H { move "left"; }
+    Mod+Shift+J { move "down"; }
+    Mod+Shift+K { move "up"; }
+    Mod+Shift+L { move "right"; }
+    Mod+Shift+Left { move "left"; }
+    Mod+Shift+Down { move "down"; }
+    Mod+Shift+Up { move "up"; }
+    Mod+Shift+Right { move "right"; }
+
+    // Exchange places with the neighbour.
+    Mod+Ctrl+H { swap "left"; }
+    Mod+Ctrl+J { swap "down"; }
+    Mod+Ctrl+K { swap "up"; }
+    Mod+Ctrl+L { swap "right"; }
+    Mod+Ctrl+Left { swap "left"; }
+    Mod+Ctrl+Down { swap "down"; }
+    Mod+Ctrl+Up { swap "up"; }
+    Mod+Ctrl+Right { swap "right"; }
+
+    // Where the next window goes.
+    Mod+B { split "horizontal"; }
+    Mod+V { split "vertical"; }
+
+    Mod+R { enter-mode "resize"; }
+    Mod+M { maximize-toggle; }
+    Mod+F { fullscreen-toggle; }
+    Mod+Shift+Space { float-toggle; }
+    Mod+Space { focus-layer-toggle; }
+    Mod+S { sticky-toggle; }
+    Mod+Minus { scratchpad-toggle; }
+    Mod+Shift+Minus { move-to-scratchpad; }
+
+    Mod+1 { workspace 1; }
+    Mod+2 { workspace 2; }
+    Mod+3 { workspace 3; }
+    Mod+4 { workspace 4; }
+    Mod+5 { workspace 5; }
+    Mod+6 { workspace 6; }
+    Mod+7 { workspace 7; }
+    Mod+8 { workspace 8; }
+    Mod+9 { workspace 9; }
+    Mod+0 { workspace 10; }
+    Mod+Shift+1 { move-to-workspace 1; }
+    Mod+Shift+2 { move-to-workspace 2; }
+    Mod+Shift+3 { move-to-workspace 3; }
+    Mod+Shift+4 { move-to-workspace 4; }
+    Mod+Shift+5 { move-to-workspace 5; }
+    Mod+Shift+6 { move-to-workspace 6; }
+    Mod+Shift+7 { move-to-workspace 7; }
+    Mod+Shift+8 { move-to-workspace 8; }
+    Mod+Shift+9 { move-to-workspace 9; }
+    Mod+Shift+0 { move-to-workspace 10; }
+}
+
+// While a mode is active, unbound keys do nothing.
+mode "resize" {
+    // The divider moves the way the key points.
+    H repeat=#true { resize "left" 20; }
+    J repeat=#true { resize "down" 20; }
+    K repeat=#true { resize "up" 20; }
+    L repeat=#true { resize "right" 20; }
+    Left repeat=#true { resize "left" 20; }
+    Down repeat=#true { resize "down" 20; }
+    Up repeat=#true { resize "up" 20; }
+    Right repeat=#true { resize "right" 20; }
+    Escape { exit-mode; }
+    Return { exit-mode; }
+}
+
+// spawn-at-startup "waybar"
+
+// window-rule {
+//     match app-id="^org\\.pulseaudio\\.pavucontrol$"
+//     floating #true
+//     size 900 650
+// }

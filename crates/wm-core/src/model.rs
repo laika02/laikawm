@@ -369,6 +369,13 @@ impl Model {
         self.set_usable(area);
     }
 
+    pub fn set_params(&mut self, params: LayoutParams) {
+        if self.params != params {
+            self.params = params;
+            self.revision += 1;
+        }
+    }
+
     /// Sets the part of the output that bars leave free.
     pub fn set_usable(&mut self, area: Rect) -> bool {
         if self.area == area {
@@ -546,7 +553,12 @@ impl Model {
             }
             Command::Move { direction } => self.move_focused(direction),
             Command::Place { window_id, target } => self.place(window_id, target)?,
-            Command::MoveToWorkspace { workspace } => self.move_to_workspace(workspace)?,
+            Command::MoveToWorkspace { workspace } => {
+                if workspace.0 == 0 {
+                    return Err(CommandError::InvalidWorkspace(workspace));
+                }
+                self.focused().is_some_and(|id| self.send_to(id, workspace))
+            }
             Command::ToggleFloating {} => self.toggle_floating(),
             Command::ToggleSticky {} => self.toggle_sticky(),
             Command::MoveToScratchpad {} => self.hide_in_scratchpad(),
@@ -876,25 +888,29 @@ impl Model {
         Ok(true)
     }
 
-    /// Sends the focused window away; focus stays on this workspace.
-    fn move_to_workspace(&mut self, workspace: WorkspaceId) -> Result<bool, CommandError> {
-        if workspace.0 == 0 {
-            return Err(CommandError::InvalidWorkspace(workspace));
+    /// Moves a window to another workspace without following it there.
+    pub fn assign(&mut self, id: WindowId, workspace: WorkspaceId) {
+        if workspace.0 > 0 && self.send_to(id, workspace) {
+            self.revision += 1;
         }
-        let Some(id) = self.focused().filter(|_| workspace != self.active) else {
-            return Ok(false);
+    }
+
+    fn send_to(&mut self, id: WindowId, workspace: WorkspaceId) -> bool {
+        let Some(source) = self.workspace_of(id).filter(|source| *source != workspace) else {
+            return false;
         };
         let (area, params) = (self.area, self.params);
         // Being sent to one workspace contradicts being on all of them.
         self.sticky.remove(&id);
-        let float = self.current_mut().remove(id);
+        let float = self.workspaces.get_mut(&source).and_then(|ws| ws.remove(id));
         let ws = self.workspaces.entry(workspace).or_default();
         match float {
             Some(rect) => ws.floating.push((id, rect)),
             None => ws.insert_tiled(id, area, &params),
         }
         ws.touch(id);
-        Ok(true)
+        self.drop_empty();
+        true
     }
 
     fn drop_empty(&mut self) {

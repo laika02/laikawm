@@ -201,6 +201,13 @@ class Session:
         self.procs.append(proc)
         return proc
 
+    def configure(self, text, name="config.kdl"):
+        """Replaces a configuration file the way careful editors do."""
+        directory = self.work / "laikawm"
+        directory.mkdir(exist_ok=True)
+        (directory / "new").write_text(text)
+        (directory / "new").rename(directory / name)
+
     def launch(self):
         config = self.work / "sway.conf"
         config.write_text(
@@ -251,16 +258,16 @@ class Session:
     def focused(self):
         return next((w["id"] for w in self.windows() if w["focused"]), None)
 
-    def settled(self, count):
+    def settled(self, count, border=BORDER):
         """The windows, once `count` exist and visible ones have the right size."""
 
         def probe():
             ws = self.windows()
             fits = all(
-                w["client_size"][side] == w["rect"][side] - 2 * border
+                w["client_size"][side] == w["rect"][side] - 2 * edge
                 for w in ws
                 if w["visible"]
-                for border in [0 if w["kind"] == "fullscreen" else BORDER]
+                for edge in [0 if w["kind"] == "fullscreen" else border]
                 for side in "wh"
             )
             return ws if len(ws) == count and fits else None
@@ -316,13 +323,15 @@ class Gtk:
         self.unread.remove(wanted)
 
 
-def main(doc, scenario):
+def main(doc, scenario, config=None):
     if len(sys.argv) not in (2, 4):
         sys.exit(doc)
     bins = pathlib.Path(sys.argv[1]).resolve()
     keep = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None
     work = pathlib.Path(tempfile.mkdtemp(prefix="laikawm-test-"))
     session = Session(bins, work)
+    for name, text in (config or {}).items():
+        session.configure(text, name)
     try:
         session.launch()
         scenario(session)

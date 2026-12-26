@@ -14,14 +14,11 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use smithay::{
-    reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
-};
+use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 use wm_core::{Command, WindowId};
 use wm_ipc::{MAX_REQUEST, PROTOCOL_VERSION, RpcError};
 
-use crate::state::State;
+use crate::state::{State, identity};
 
 /// Creates `$XDG_RUNTIME_DIR/laikawm/<wayland socket>/ipc.sock`.
 pub fn listen(handle: &LoopHandle<'static, State>, display: &OsStr) -> Result<PathBuf> {
@@ -78,7 +75,92 @@ struct CloseParams {
     window_id: Option<WindowId>,
 }
 
+/// What subscribers have been told so far.
+#[derive(Default)]
+pub struct Published {
+    seq: u64,
+    state: Value,
+}
+
+/// A window's description without the fields that change on every frame of a
+/// resize and that no subscriber should be woken for.
+fn essence(window: &Value) -> Value {
+    let mut window = window.clone();
+    if let Some(fields) = window.as_object_mut() {
+        fields.remove("client_size");
+    }
+    window
+}
+
+/// Describes the difference between two snapshots as events.
+fn changes(old: &Value, new: &Value) -> Vec<Value> {
+    let list = |state: &Value| state["windows"].as_array().cloned().unwrap_or_default();
+    let (before, after) = (list(old), list(new));
+    let find = |list: &[Value], id: &Value| list.iter().find(|w| w["id"] == *id).cloned();
+    let mut events = Vec::new();
+    for window in &before {
+        if find(&after, &window["id"]).is_none() {
+            events.push(json!({ "event": "window_closed", "window_id": window["id"] }));
+        }
+    }
+    for window in &after {
+        match find(&before, &window["id"]) {
+            None => events.push(json!({ "event": "window_opened", "window": window })),
+            Some(old) if essence(&old) != essence(window) => {
+                events.push(json!({ "event": "window_changed", "window": window }));
+            }
+            Some(_) => {}
+        }
+    }
+    for part in ["workspaces", "output", "mode", "config"] {
+        if old[part] != new[part] {
+            events.push(json!({ "event": format!("{part}_changed"), part: new[part] }));
+        }
+    }
+    events
+}
+
 impl State {
+    /// Tells subscribers what changed since the last call. Runs once per
+    /// event-loop iteration, so they only ever see settled states.
+    pub fn publish_events(&mut self) {
+        if !std::mem::take(&mut self.events_dirty) || self.subscribers.is_empty() {
+            return;
+        }
+        let state = self.snapshot();
+        let mut text = String::new();
+        for mut event in changes(&self.published.state, &state) {
+            self.published.seq += 1;
+            event["seq"] = self.published.seq.into();
+            event["revision"] = state["revision"].clone();
+            let message = json!({ "jsonrpc": "2.0", "method": "event", "params": event });
+            text.push_str(&format!("{message}\n"));
+        }
+        self.published.state = state;
+        if text.is_empty() {
+            return;
+        }
+        // A subscriber that has stopped reading is cut off, not waited for.
+        // It can reconnect and start again from a fresh snapshot.
+        self.subscribers.retain_mut(|stream| {
+            let sent = stream.write_all(text.as_bytes()).is_ok();
+            if !sent {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            sent
+        });
+    }
+
+    /// Registers a subscriber and returns the state its events build on.
+    fn subscribe(&mut self, stream: &UnixStream) -> Result<Value, RpcError> {
+        let stream = stream.try_clone().map_err(|e| RpcError::failed(e.to_string()))?;
+        self.events_dirty = true;
+        self.publish_events();
+        self.published.state = self.snapshot();
+        self.subscribers.push(stream);
+        Ok(json!({ "seq": self.published.seq, "state": self.published.state }))
+    }
+
     fn add_ipc_client(&mut self, stream: UnixStream) -> Result<()> {
         stream.set_nonblocking(true)?;
         let mut buffer = Vec::new();
@@ -118,7 +200,7 @@ impl State {
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            if let Some(reply) = self.answer(&line) {
+            if let Some(reply) = self.answer(&line, stream) {
                 stream.write_all(reply.as_bytes())?;
             }
         }
@@ -130,10 +212,14 @@ impl State {
         Ok(())
     }
 
-    fn answer(&mut self, line: &[u8]) -> Option<String> {
+    fn answer(&mut self, line: &[u8], stream: &UnixStream) -> Option<String> {
         match wm_ipc::parse_request(line) {
             Ok(request) => {
-                let result = self.dispatch(&request.method, request.params);
+                let result = if request.method == "events.subscribe" {
+                    self.subscribe(stream)
+                } else {
+                    self.dispatch(&request.method, request.params)
+                };
                 request.id.map(|id| wm_ipc::response(&id, result))
             }
             Err((id, error)) => Some(wm_ipc::response(&id, Err(error))),
@@ -151,6 +237,10 @@ impl State {
                 Ok(json!({ "outcome": "changed" }))
             }
             "state.get" => Ok(self.snapshot()),
+            "config.reload" => {
+                self.reload_config().map_err(RpcError::failed)?;
+                Ok(json!({ "outcome": "changed" }))
+            }
             "window.close" => {
                 let params: CloseParams = serde_json::from_value(params)
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -184,17 +274,7 @@ impl State {
             .map(|id| {
                 let m = &self.windows[id];
                 let size = m.window.geometry().size;
-                let (app_id, title) = m
-                    .window
-                    .toplevel()
-                    .and_then(|t| {
-                        with_states(t.wl_surface(), |states| {
-                            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                            let data = data.lock().ok()?;
-                            Some((data.app_id.clone(), data.title.clone()))
-                        })
-                    })
-                    .unwrap_or_default();
+                let (app_id, title) = m.window.toplevel().map(identity).unwrap_or_default();
                 json!({
                     "id": id,
                     "app_id": app_id,
@@ -223,6 +303,11 @@ impl State {
         let mode = self.output.current_mode().map(|m| json!({ "w": m.size.w, "h": m.size.h }));
         json!({
             "revision": self.model.revision(),
+            "mode": self.mode,
+            "config": {
+                "path": self.settings.path,
+                "error": self.settings.error,
+            },
             "output": {
                 "name": self.output.name(),
                 "mode": mode,

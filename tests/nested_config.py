@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""End-to-end: configuration, live reload, window rules, event subscriptions.
+
+    tests/nested_config.py BIN_DIR [--keep DIR]
+
+Needs sway, alacritty, grim and PyGObject with GTK 3.
+"""
+
+import json
+import queue
+import socket
+import threading
+import time
+
+from harness import Gtk, center, main, rect_of, step, wait
+
+CONFIG = """
+include "gaps.kdl"
+appearance { border { width 4; focused "#00ff00"; unfocused "#0000ff"; }; }
+input { keyboard { repeat-delay 100; repeat-rate 50; }; }
+spawn-at-startup "touch" "started"
+binds {
+    Mod+T { exec "./terminal"; }
+    Mod+X { workspace 7; exec "touch" "chained"; }
+    Mod+Y { workspace 1; }
+    Mod+R { enter-mode "resize"; }
+}
+mode "resize" {
+    Right repeat=#true { resize "right" 5; }
+    Escape { exit-mode; }
+}
+window-rule { match title="^main$"; floating #true; size 400 300; }
+"""
+
+
+def gaps(outer):
+    return f"layout {{ gap-outer {outer}; gap-inner 10; }}\n"
+
+
+class Events:
+    def __init__(self, t):
+        cmd = [t.bins / "laikactl", "--socket", t.sock, "subscribe"]
+        proc = t.start("subscribe", cmd, pipes=True)
+        self.lines = queue.Queue()
+        self.seen = []
+        threading.Thread(
+            target=lambda: [self.lines.put(json.loads(line)) for line in proc.stdout], daemon=True
+        ).start()
+        first = self.lines.get(timeout=5)
+        self.state, self.seq = first["state"], first["seq"]
+
+    def expect(self, name, test=lambda e: True):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            try:
+                event = self.lines.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            self.seq += 1
+            assert event["seq"] == self.seq, f"gap in events: {event}"
+            self.seen.append(event["event"])
+            if event["event"] == name and test(event):
+                return event
+        raise AssertionError(f"no {name}, only {self.seen}")
+
+
+def config(t):
+    [a] = t.settled(1, border=4)
+    assert rect_of(a) == (20, 20, 1240, 760)
+    assert t.screenshot("green")(640, 22) == (0, 255, 0)
+    wait("startup program", (t.work / "started").exists)
+    step("the file's gaps, border and startup program are in effect")
+
+    t.configure(gaps(50), "gaps.kdl")
+    wait("live change", lambda: t.windows()[0]["rect"]["x"] == 50)
+    step("editing an included file takes effect at once")
+
+    bad = CONFIG + "\nlayout { gap-outer 5; nonsense 1; }\n"
+    before = bad[: bad.index("nonsense")]
+    place = f"{before.count(chr(10)) + 1}:{len(before) - before.rindex(chr(10))}"
+    t.configure(bad)
+    error = wait("reported error", lambda: t.state()["config"]["error"])
+    assert f"config.kdl:{place}: unknown setting 'nonsense'" in error, error
+    assert t.windows()[0]["rect"]["x"] == 50, "half of a bad file was applied"
+    failed = t.ctl("reload", check=False)
+    assert failed.returncode == 1 and "nonsense" in failed.stderr
+    path = t.work / "laikawm" / "config.kdl"
+    assert t.ctl("config", "validate", path, check=False).returncode == 1
+    t.configure(CONFIG)
+    wait("recovery", lambda: not t.state()["config"]["error"])
+    assert "valid" in t.ctl("config", "validate", path).stdout
+    step("a broken file is reported with its position and changes nothing")
+
+    t.user.press("alt", "x")
+    wait("chain", lambda: t.state()["workspaces"][-1]["id"] == 7 and (t.work / "chained").exists())
+    t.user.press("alt", "y")
+    wait("back", lambda: t.windows()[0]["visible"])
+    t.user.press("alt", "q")
+    t.user.press("alt", "2")
+    time.sleep(0.2)
+    assert len(t.windows()) == 1 and t.windows()[0]["visible"], "a default binding leaked in"
+    # The shell got that Alt+2 and would repeat the next letter; clear it.
+    t.user.press("enter")
+    step("bindings run several actions, and defaults are not mixed in")
+    return a["id"]
+
+
+def keyboard(t, a_id):
+    t.user.press("alt", "t")
+    b_id = next(w["id"] for w in t.settled(2, border=4) if w["id"] != a_id)
+    width = lambda: t.window(a_id)["rect"]["w"]
+    start = width()
+    t.user.press("alt", "r")
+    wait("mode", lambda: t.state()["mode"] == "resize")
+    t.user.hold("right")
+    wait("repeat", lambda: width() >= start + 50)
+    t.user.release("right")
+    t.user.press("esc")
+    stopped = width()
+    time.sleep(0.2)
+    assert width() == stopped and t.state()["mode"] is None
+    step("a held binding repeats until released")
+
+    t.configure(CONFIG.replace("keyboard {", 'keyboard { layout "de";') + "focus { follows-mouse #true; }")
+    t.user.move(*center(t.window(b_id)))
+    t.user.move(*center(t.window(a_id)))
+
+    def hover():
+        t.user.move(*center(t.window(b_id)))
+        t.user.move(*center(t.window(a_id)))
+        return t.focused() == a_id
+
+    wait("focus follows mouse", hover)
+    # The key labelled Y in the US types z in Germany; > is Shift+< there,
+    # on a key this test does not have, so use a command without it.
+    t.user.type("touch y")
+    wait("German layout", (t.work / "z").exists)
+    step("keyboard layout and focus-follows-mouse change live")
+    t.configure(CONFIG)
+    wait("restored", lambda: not t.state()["config"]["error"])
+
+
+def events(t):
+    e = Events(t)
+    assert len(e.state["windows"]) == 2 and e.state["config"]["error"] is None
+
+    # Subscribes and then never reads.
+    stuck = socket.socket(socket.AF_UNIX)
+    stuck.connect(str(t.sock))
+    stuck.sendall(b'{"jsonrpc":"2.0","id":1,"method":"events.subscribe"}\n')
+
+    app = Gtk(t)
+    window = e.expect("window_opened")["window"]
+    assert window["kind"] == "floating", window
+    t.settled(3, border=4)
+    assert rect_of(t.window(window["id"]))[2:] == (408, 308)
+    step("a window rule floats a window at a given size")
+
+    t.user.press("alt", "x")
+    e.expect("window_changed", lambda x: not x["window"]["visible"])
+    e.expect("workspaces_changed", lambda x: x["workspaces"][-1]["active"])
+    t.user.press("alt", "y")
+    e.expect("workspaces_changed")
+    app.proc.kill()
+    assert e.expect("window_closed")["window_id"] == window["id"]
+    t.configure("oops {")
+    e.expect("config_changed", lambda x: x["config"]["error"])
+    t.configure(CONFIG)
+    e.expect("config_changed", lambda x: not x["config"]["error"])
+    step("subscribers get a snapshot, then every change without gaps")
+
+    for i in range(400):
+        t.ctl("workspace", 1 + i % 2)
+    e.expect("workspaces_changed", lambda x: e.lines.empty())
+    stuck.settimeout(5)
+    received = 0
+    while chunk := stuck.recv(1 << 20):
+        received += len(chunk)
+    assert received > 0
+    step("a subscriber that never reads is cut off; others are unaffected")
+
+
+def scenario(t):
+    a_id = config(t)
+    keyboard(t, a_id)
+    events(t)
+
+
+if __name__ == "__main__":
+    main(__doc__, scenario, {"config.kdl": CONFIG, "gaps.kdl": gaps(20)})

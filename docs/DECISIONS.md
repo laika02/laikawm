@@ -49,7 +49,20 @@ fullscreen.
 ## ADR-8: What floats by default
 
 Toplevels with a parent and toplevels whose minimum and maximum size are
-equal. Everything else tiles; window rules (M3) will override this.
+equal. Everything else tiles; window rules override this.
+
+## ADR-9: Bindings are not merged with the defaults
+
+Settings fall back to the built-in values one by one, but a configuration file
+brings its own bindings. Merging would need a way to unbind, and a new default
+could take over a key someone relies on.
+
+## ADR-10: Events are differences between snapshots
+
+Once per event-loop iteration, subscribers get the difference between the
+state they know and the current one. No code path can forget to send an event,
+and intermediate states never leak. The cost is one snapshot per change, only
+while someone is subscribed.
 
 ## Open
 

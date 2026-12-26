@@ -30,6 +30,10 @@ Usage: laikactl [--socket PATH] COMMAND
   place ID swap OTHER          exchange places with OTHER
   place ID workspace SIDE      tile ID along a whole side of the workspace
   close [ID]                   ask a window to close
+  subscribe                    print state, then events, one per line
+  reload                       reload the configuration
+  config validate [FILE]       check a file without a running laikawm
+  config default               print the built-in configuration
   quit                         stop the compositor
   raw METHOD [PARAMS_JSON]
 
@@ -79,11 +83,13 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         }
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
+        ["reload"] => ("config.reload", json!({})),
         ["quit"] => ("system.quit", json!({})),
         ["raw", method] => (*method, json!({})),
         ["raw", method, params] => {
             (*method, serde_json::from_str(params).context("PARAMS_JSON is not valid JSON")?)
         }
+        ["subscribe"] => ("events.subscribe", json!({})),
         _ => bail!("unrecognised command"),
     };
     Ok((method.to_string(), params, None))
@@ -104,6 +110,52 @@ fn call(socket: &str, method: &str, params: Value) -> Result<Value> {
     Ok(reply["result"].take())
 }
 
+/// Prints the subscription reply and every event until the stream ends.
+fn subscribe(socket: &str) -> Result<()> {
+    let mut stream =
+        UnixStream::connect(socket).with_context(|| format!("cannot connect to {socket}"))?;
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "events.subscribe" });
+    writeln!(stream, "{request}")?;
+    for line in BufReader::new(stream).lines() {
+        let message: Value = serde_json::from_str(&line?).context("malformed message")?;
+        let body = message.get("result").or(message.get("params"));
+        let body = body.with_context(|| format!("unexpected message: {message}"))?;
+        if writeln!(std::io::stdout(), "{body}").is_err() {
+            return Ok(());
+        }
+    }
+    bail!("laikawm closed the connection")
+}
+
+/// Commands that need no compositor.
+fn local(args: &[&str]) -> Option<Result<()>> {
+    let path = match args {
+        ["config", "default"] => {
+            print!("{}", wm_config::DEFAULT);
+            return Some(Ok(()));
+        }
+        ["config", "validate"] => wm_config::default_path(),
+        ["config", "validate", path] => Some(path.into()),
+        _ => return None,
+    };
+    let check = |path: std::path::PathBuf| -> Result<()> {
+        wm_config::Config::load(&path)?;
+        println!("{}: valid", path.display());
+        Ok(())
+    };
+    Some(path.context("no configuration path: HOME is not set").and_then(check))
+}
+
+fn finish(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("laikactl: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -116,6 +168,12 @@ fn main() -> ExitCode {
         socket = Some(path.to_string());
         args.drain(..2);
     }
+    if let Some(result) = local(&args) {
+        return finish(result);
+    }
+    if let (Some(socket), ["subscribe"]) = (&socket, &args[..]) {
+        return finish(subscribe(socket));
+    }
     let (method, params, field) = match request(&args) {
         Ok(request) => request,
         Err(e) => {
@@ -127,16 +185,9 @@ fn main() -> ExitCode {
         eprintln!("laikactl: no socket: set {} or pass --socket", wm_ipc::SOCKET_ENV);
         return ExitCode::from(2);
     };
-    match call(&socket, &method, params) {
-        Ok(result) => {
-            let shown = field.map_or(&result, |f| &result[f]);
-            // A closed pipe (`laikactl get | head`) is not worth a panic.
-            let _ = writeln!(std::io::stdout(), "{shown:#}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("laikactl: {e:#}");
-            ExitCode::FAILURE
-        }
-    }
+    finish(call(&socket, &method, params).map(|result| {
+        let shown = field.map_or(&result, |f| &result[f]);
+        // A closed pipe (`laikactl get | head`) is not worth a panic.
+        let _ = writeln!(std::io::stdout(), "{shown:#}");
+    }))
 }

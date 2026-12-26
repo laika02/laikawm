@@ -1,5 +1,6 @@
 //! laikawm: compositor process. Only the nested backend exists so far.
 
+mod config;
 mod drag;
 mod handlers;
 mod input;
@@ -9,35 +10,49 @@ mod nested;
 mod render;
 mod state;
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, bail};
 use calloop::signals::{Signal, Signals};
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
-use crate::{input::ModKey, state::State};
+use wm_config::ModKey;
+
+use crate::{config::Settings, state::State};
 
 const USAGE: &str = "\
-Usage: laikawm --nested [--mod alt|super] [-- COMMAND [ARGS...]]
+Usage: laikawm --nested [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
 
   --nested   run as a window inside the current Wayland session
-  --mod      modifier for key bindings (default alt, because the host
-             compositor normally keeps super for itself)
+  --config   configuration file (default ~/.config/laikawm/config.kdl)
+  --mod      what Mod means in key bindings (default alt when nested,
+             because the host compositor normally keeps super for itself)
   COMMAND    client to start inside laikawm
 
 Log level: RUST_LOG (default info).";
 
 struct Options {
+    config: Option<PathBuf>,
     mod_key: ModKey,
     command: Vec<String>,
 }
 
 fn parse_args() -> Result<Option<Options>> {
     let mut args = std::env::args().skip(1);
-    let mut options = Options { mod_key: ModKey::Alt, command: Vec::new() };
+    let mut options =
+        Options { config: wm_config::default_path(), mod_key: ModKey::Alt, command: Vec::new() };
     let mut nested = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--nested" => nested = true,
+            "--config" => {
+                let path = args.next().map(PathBuf::from).context("--config needs a file")?;
+                if !path.exists() {
+                    bail!("{} does not exist", path.display());
+                }
+                options.config = Some(path);
+            }
             "--mod" => {
                 options.mod_key = match args.next().as_deref() {
                     Some("alt") => ModKey::Alt,
@@ -71,7 +86,9 @@ fn main() -> Result<()> {
     let mut event_loop: EventLoop<State> = EventLoop::try_new().context("event loop")?;
     let display: Display<State> = Display::new().context("wayland display")?;
     let backend = nested::init(&event_loop.handle())?;
-    let mut state = State::new(&event_loop, display, backend, options.mod_key)?;
+    let settings = Settings::new(options.config, Some(options.mod_key));
+    let mut state = State::new(&event_loop, display, backend, settings)?;
+    state.watch_config();
 
     event_loop
         .handle()
@@ -90,7 +107,12 @@ fn main() -> Result<()> {
         state.spawn(program, args);
     }
 
+    for command in state.settings.current.startup.clone() {
+        state.spawn(&command[0], &command[1..]);
+    }
+
     event_loop.run(None, &mut state, |state| {
+        state.publish_events();
         // Once per wakeup: replies and events queued by any handler go out here.
         if let Err(e) = state.display_handle.flush_clients() {
             tracing::warn!("flushing clients: {e}");

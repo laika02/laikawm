@@ -16,6 +16,7 @@
 | Crate | Role |
 |---|---|
 | `wm-core` | Pure model: split tree, geometry, workspaces, commands |
+| `wm-config` | KDL parsing and validation, key names, window rules |
 | `wm-ipc` | JSON-RPC parsing and errors, shared constants |
 | `laikawm` | The process: protocols, rendering, input, IPC server |
 | `laikactl` | CLI client |
@@ -74,6 +75,18 @@ ends that. Sticky windows move along when the active workspace changes.
 pointer events meanwhile. Moving a tile only computes a `DropTarget`;
 `Model::preview` runs the drop on a copy of the model, so the highlight cannot
 differ from the result. The layout changes once, on release.
+
+## Configuration
+
+`wm_config::Config` is complete and valid or does not exist.
+`State::reload_config` swaps it in as a whole. An inotify watch on the
+directories of all files read triggers it, 100 ms after the first change.
+
+## Events
+
+`State::publish_events` runs after each event-loop iteration and sends
+subscribers the difference to the last snapshot. Code that changes something
+visible in `state.get` without going through `sync` must set `events_dirty`.
 
 ## Frames
 

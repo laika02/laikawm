@@ -17,11 +17,7 @@ use smithay::{
 };
 use wm_core::Rect;
 
-use crate::state::{BORDER, State, toplevel_surface};
-
-const BACKGROUND: [f32; 4] = [0.08, 0.09, 0.11, 1.0];
-const FOCUSED: [f32; 4] = [0.537, 0.667, 0.733, 1.0];
-const UNFOCUSED: [f32; 4] = [0.208, 0.235, 0.275, 1.0];
+use crate::state::{State, toplevel_surface};
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -32,10 +28,9 @@ render_elements! {
     Border = SolidColorRenderElement,
 }
 
-/// Top, bottom, left and right strips just inside `tile`.
-fn border_strips(tile: Rect) -> [Rect; 4] {
+/// Top, bottom, left and right strips of width `b` just inside `tile`.
+fn border_strips(tile: Rect, b: i32) -> [Rect; 4] {
     let Rect { x, y, w, h } = tile;
-    let b = BORDER;
     let side = (h - 2 * b).max(0);
     [
         Rect::new(x, y, w, b),
@@ -50,6 +45,7 @@ impl State {
     pub fn render(&mut self) -> Result<bool> {
         let scale = Scale::from(self.output.current_scale().fractional_scale());
         let focused = self.model.focused();
+        let style = &self.settings.current;
         let (above, below) = self.shown_layers();
         let map = layer_map_for_output(&self.output);
         let renderer = self.backend.renderer();
@@ -109,11 +105,14 @@ impl State {
                     .map(Element::from),
             );
 
-            if mapped.border_width() == 0 {
+            if mapped.border_width == 0 {
                 continue;
             }
-            let color = if focused == Some(*id) { FOCUSED } else { UNFOCUSED };
-            for (buffer, strip) in mapped.border.iter_mut().zip(border_strips(mapped.rect)) {
+            let color =
+                if focused == Some(*id) { style.border_focused } else { style.border_unfocused };
+            for (buffer, strip) in
+                mapped.border.iter_mut().zip(border_strips(mapped.rect, mapped.border_width))
+            {
                 buffer.update(Size::from((strip.w, strip.h)), color);
                 let at: Point<i32, Logical> = (strip.x, strip.y).into();
                 tiles.push(Element::from(SolidColorRenderElement::from_buffer(
@@ -126,7 +125,7 @@ impl State {
             }
         }
         if let Some(r) = self.drop_preview {
-            self.preview_buffer.update(Size::from((r.w, r.h)), FOCUSED);
+            self.preview_buffer.update(Size::from((r.w, r.h)), style.border_focused);
             let at: Point<i32, Logical> = (r.x, r.y).into();
             popups.push(Element::from(SolidColorRenderElement::from_buffer(
                 &self.preview_buffer,
@@ -158,7 +157,7 @@ impl State {
             let (renderer, mut framebuffer) =
                 self.backend.bind().map_err(|e| anyhow!("bind: {e}"))?;
             self.damage_tracker
-                .render_output(renderer, &mut framebuffer, age, &popups, BACKGROUND)
+                .render_output(renderer, &mut framebuffer, age, &popups, style.background)
                 .map_err(|e| anyhow!("draw: {e}"))?
                 .damage
                 .cloned()

@@ -9,10 +9,12 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 calloop = { version = "0.14.5", features = ["signals"] }
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 smithay.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wm-config.workspace = true
 wm-core.workspace = true
 wm-ipc.workspace = true

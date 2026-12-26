@@ -21,7 +21,8 @@ does not change the host's environment or D-Bus.
 ## Keys
 
 The modifier is Alt when nested, because the host usually keeps Super;
-`--mod super` changes it. Bindings are fixed until configuration arrives (M3).
+`--mod super` changes it. These are the default bindings;
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md) explains how to change them.
 
 | Key | Action |
 |---|---|
@@ -39,6 +40,7 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+Shift+Minus / Mod+Minus | Hide in / show from the scratchpad |
 | Mod+1..0 | Workspace 1..10 |
 | Mod+Shift+1..0 | Send window to workspace |
+| Mod+Shift+R | Reload the configuration |
 | Mod+Shift+E | Quit |
 
 Mod+left drag moves a window. Over another tile, its outer parts insert
@@ -56,10 +58,12 @@ Clients started by laikawm inherit `LAIKAWM_SOCKET`, so from a terminal inside:
 ```sh
 laikactl get windows
 laikactl resize right 20
+laikactl subscribe          # one JSON event per line
 ```
 
 ## Documentation
 
+[Configuration](docs/CONFIGURATION.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [IPC](docs/IPC.md) ·
 [Protocols](docs/PROTOCOLS.md) · [Testing](docs/TESTING.md) ·
 [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) ·

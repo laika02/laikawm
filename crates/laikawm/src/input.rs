@@ -1,4 +1,6 @@
-//! Input events and the built-in key bindings. Bindings move to KDL in M3.
+//! Input events, key bindings and their repetition.
+
+use std::time::Duration;
 
 use smithay::{
     backend::input::{
@@ -6,145 +8,120 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
-        keyboard::{FilterResult, Keysym, ModifiersState},
+        keyboard::{FilterResult, Keycode, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
+    reexports::calloop::timer::{TimeoutAction, Timer},
     utils::{SERIAL_COUNTER, Size},
 };
-use wm_core::{Axis as SplitAxis, Command, Direction, WorkspaceId};
+use wm_config::{Action, Bind, Key, Mods};
+use wm_core::Command;
 
 use crate::state::State;
 
-const RESIZE_STEP: i32 = 20;
 // Linux evdev button codes.
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModKey {
-    Alt,
-    Super,
-}
-
-impl ModKey {
-    /// Held, and not together with the other candidate.
-    fn is_held(self, mods: &ModifiersState) -> bool {
-        match self {
-            ModKey::Alt => mods.alt && !mods.logo,
-            ModKey::Super => mods.logo && !mods.alt,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyMode {
-    Normal,
-    Resize,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    Command(Command),
-    Terminal,
-    CloseWindow,
-    Mode(KeyMode),
+/// What to do with a key press.
+enum Press {
+    Bind(Bind),
     CancelDrag,
-    Quit,
-    /// Consumed without effect (unbound key in a modal mode).
+    /// Consumed without effect.
     Nothing,
 }
 
-fn direction(key: Keysym) -> Option<Direction> {
-    Some(match key {
-        Keysym::h | Keysym::Left => Direction::Left,
-        Keysym::j | Keysym::Down => Direction::Down,
-        Keysym::k | Keysym::Up => Direction::Up,
-        Keysym::l | Keysym::Right => Direction::Right,
-        _ => return None,
-    })
-}
-
 fn is_modifier(key: Keysym) -> bool {
-    (Keysym::Shift_L.raw()..=Keysym::Hyper_R.raw()).contains(&key.raw())
-}
-
-/// Looks up a key press. `key` is the unshifted symbol.
-fn binding(key: Keysym, mods: &ModifiersState, mod_key: ModKey, mode: KeyMode) -> Option<Action> {
-    if mode == KeyMode::Resize && !is_modifier(key) {
-        return Some(match (key, direction(key)) {
-            (_, Some(direction)) => {
-                Action::Command(Command::Resize { direction, amount: RESIZE_STEP })
-            }
-            (Keysym::Escape | Keysym::Return, _) => Action::Mode(KeyMode::Normal),
-            _ => Action::Nothing,
-        });
-    }
-    if !mod_key.is_held(mods) {
-        return None;
-    }
-    if let Some(direction) = direction(key) {
-        return match (mods.shift, mods.ctrl) {
-            (false, false) => Some(Action::Command(Command::FocusDirection { direction })),
-            (true, false) => Some(Action::Command(Command::Move { direction })),
-            (false, true) => Some(Action::Command(Command::Swap { direction })),
-            (true, true) => None,
-        };
-    }
-    if mods.ctrl {
-        return None;
-    }
-    let digit = key.raw().wrapping_sub(Keysym::_0.raw());
-    if digit <= 9 {
-        let workspace = WorkspaceId(if digit == 0 { 10 } else { digit });
-        return Some(Action::Command(if mods.shift {
-            Command::MoveToWorkspace { workspace }
-        } else {
-            Command::SelectWorkspace { workspace }
-        }));
-    }
-    Some(match (key, mods.shift) {
-        (Keysym::Return, false) => Action::Terminal,
-        (Keysym::q, false) => Action::CloseWindow,
-        (Keysym::r, false) => Action::Mode(KeyMode::Resize),
-        (Keysym::b, false) => {
-            Action::Command(Command::SplitNext { axis: Some(SplitAxis::Horizontal) })
-        }
-        (Keysym::v, false) => {
-            Action::Command(Command::SplitNext { axis: Some(SplitAxis::Vertical) })
-        }
-        (Keysym::s, false) => Action::Command(Command::ToggleSticky {}),
-        (Keysym::minus, true) => Action::Command(Command::MoveToScratchpad {}),
-        (Keysym::minus, false) => Action::Command(Command::ToggleScratchpad {}),
-        (Keysym::space, true) => Action::Command(Command::ToggleFloating {}),
-        (Keysym::space, false) => Action::Command(Command::FocusOtherLayer {}),
-        (Keysym::m, false) => Action::Command(Command::ToggleMaximized {}),
-        (Keysym::f, false) => Action::Command(Command::ToggleFullscreen {}),
-        (Keysym::e, true) => Action::Quit,
-        _ => return None,
-    })
+    let raw = key.raw();
+    (Keysym::Shift_L.raw()..=Keysym::Hyper_R.raw()).contains(&raw)
+        || (Keysym::ISO_Lock.raw()..=Keysym::ISO_Level5_Lock.raw()).contains(&raw)
 }
 
 impl State {
+    fn mods(&self, mods: &ModifiersState) -> Mods {
+        let ModifiersState { ctrl, alt, shift, logo, .. } = *mods;
+        Mods { primary: false, shift, ctrl, alt, logo }.normalized(self.settings.mod_key())
+    }
+
+    /// Whether `Mod` is held, alone among the non-Shift modifiers.
+    fn only_mod_held(&self) -> bool {
+        let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
+        self.mods(&mods) == Mods { primary: true, ..Mods::default() }
+    }
+
+    /// Looks up a key press. `key` is the unshifted symbol.
+    fn press(&self, key: Keysym, mods: &ModifiersState) -> Option<Press> {
+        if self.drag.is_some() && key == Keysym::Escape {
+            return Some(Press::CancelDrag);
+        }
+        let mods = self.mods(mods);
+        let sym = key.raw();
+        let binds = self.settings.binds.get(&self.mode)?;
+        if let Some(bind) = binds.get(&Key { mods, sym }) {
+            return Some(Press::Bind(bind.clone()));
+        }
+        if self.mode.is_none() || is_modifier(key) {
+            return None;
+        }
+        // Mod is often still held from entering the mode.
+        let bind = binds.get(&Key { mods: Mods { primary: false, ..mods }, sym });
+        Some(bind.map_or(Press::Nothing, |bind| Press::Bind(bind.clone())))
+    }
+
+    fn command(&mut self, command: Command) {
+        if let Err(e) = self.apply(&command) {
+            tracing::warn!("{command:?}: {e}");
+        }
+    }
+
     fn run(&mut self, action: Action) {
         match action {
-            Action::Command(command) => {
-                if let Err(e) = self.apply(&command) {
-                    tracing::warn!("{command:?}: {e}");
-                }
-            }
-            Action::Terminal => {
-                let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "alacritty".into());
-                self.spawn(&terminal, &[]);
-            }
+            Action::Command(command) => self.command(command),
+            Action::Exec(words) => self.spawn(&words[0], &words[1..]),
             Action::CloseWindow => {
                 if let Some(id) = self.model.focused() {
                     self.close_window(id);
                 }
             }
-            Action::Mode(mode) => self.key_mode = mode,
-            Action::CancelDrag => self.cancel_drag(),
+            Action::EnterMode(name) => self.set_mode(Some(name)),
+            Action::ExitMode => self.set_mode(None),
+            Action::ReloadConfig => {
+                // Failures are logged and shown over IPC.
+                let _ = self.reload_config();
+            }
             Action::Quit => self.quit(),
-            Action::Nothing => {}
+        }
+    }
+
+    fn set_mode(&mut self, mode: Option<String>) {
+        self.events_dirty |= self.mode != mode;
+        self.mode = mode;
+    }
+
+    /// Runs a binding, and again while the key is held if it asks for that.
+    fn trigger(&mut self, code: Keycode, bind: Bind) {
+        for action in &bind.actions {
+            self.run(action.clone());
+        }
+        // An action may have changed the configuration or the mode.
+        if !bind.repeat {
+            return;
+        }
+        let keyboard = &self.settings.current.keyboard;
+        let interval = Duration::from_secs(1) / keyboard.repeat_rate as u32;
+        let timer = Timer::from_duration(Duration::from_millis(keyboard.repeat_delay as u64));
+        let token = self.loop_handle.insert_source(timer, move |_, _, state| {
+            for action in &bind.actions {
+                state.run(action.clone());
+            }
+            TimeoutAction::ToDuration(interval)
+        });
+        self.repeating = token.ok().map(|token| (code, token));
+    }
+
+    pub fn stop_repeat(&mut self) {
+        if let Some((_, token)) = self.repeating.take() {
+            self.loop_handle.remove(token);
         }
     }
 
@@ -160,6 +137,7 @@ impl State {
             return;
         }
         self.cancel_drag();
+        self.stop_repeat();
         self.swallowed_keys.clear();
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
@@ -184,39 +162,38 @@ impl State {
     }
 
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
         let (code, key_state) = (event.key_code(), event.state());
+        // Another key takes over; only that key's own release ends it.
+        if key_state == KeyState::Pressed || self.repeating.as_ref().is_some_and(|r| r.0 == code) {
+            self.stop_repeat();
+        }
         let serial = SERIAL_COUNTER.next_serial();
-        let action =
+        let press =
             keyboard.input(self, code, key_state, serial, event.time(), |state, mods, handle| {
                 if key_state == KeyState::Released {
                     return match state.swallowed_keys.iter().position(|k| *k == code) {
                         Some(i) => {
                             state.swallowed_keys.swap_remove(i);
-                            FilterResult::Intercept(Action::Nothing)
+                            FilterResult::Intercept(Press::Nothing)
                         }
                         None => FilterResult::Forward,
                     };
                 }
                 let key = handle.raw_latin_sym_or_raw_current_sym();
-                let action = if state.drag.is_some() && key == Some(Keysym::Escape) {
-                    Some(Action::CancelDrag)
-                } else {
-                    key.and_then(|key| binding(key, mods, state.mod_key, state.key_mode))
-                };
-                match action {
-                    Some(action) => {
+                match key.and_then(|key| state.press(key, mods)) {
+                    Some(press) => {
                         state.swallowed_keys.push(code);
-                        FilterResult::Intercept(action)
+                        FilterResult::Intercept(press)
                     }
                     None => FilterResult::Forward,
                 }
             });
         // Run outside the callback: actions take the keyboard lock again.
-        if let Some(action) = action {
-            self.run(action);
+        match press {
+            Some(Press::Bind(bind)) => self.trigger(code, bind),
+            Some(Press::CancelDrag) => self.cancel_drag(),
+            Some(Press::Nothing) | None => {}
         }
     }
 
@@ -235,6 +212,18 @@ impl State {
         pointer.motion(self, under, &MotionEvent { location, serial, time: event.time() });
         pointer.frame(self);
         self.update_drag(location);
+
+        let hovered = self.window_at(location);
+        let entered = hovered != self.hovered;
+        self.hovered = hovered;
+        if let Some(window_id) = hovered
+            && entered
+            && self.settings.current.focus_follows_mouse
+            && self.drag.is_none()
+            && !pointer.is_grabbed()
+        {
+            self.command(Command::Focus { window_id });
+        }
     }
 
     fn on_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -261,9 +250,8 @@ impl State {
             && !pointer.is_grabbed()
             && let Some(window_id) = self.window_at(pointer.current_location())
         {
-            self.run(Action::Command(Command::Focus { window_id }));
-            let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
-            if self.mod_key.is_held(&mods) && matches!(button, BTN_LEFT | BTN_RIGHT) {
+            self.command(Command::Focus { window_id });
+            if self.only_mod_held() && matches!(button, BTN_LEFT | BTN_RIGHT) {
                 if button == BTN_LEFT {
                     self.start_move(window_id, button, false);
                 } else {

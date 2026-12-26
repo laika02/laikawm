@@ -1,0 +1,13 @@
+[package]
+name = "wm-config"
+description = "KDL configuration for laikawm: parsing and validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kdl = "6.7.1"
+regex = "1"
+wm-core.workspace = true
+xkbcommon = { version = "0.9", default-features = false }

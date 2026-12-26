@@ -106,6 +106,14 @@ impl XdgShellHandler for State {
         self.unmapped.push(UnmappedWindow { window, zoom: None });
     }
 
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.events_dirty = true;
+    }
+
+    fn app_id_changed(&mut self, _surface: ToplevelSurface) {
+        self.events_dirty = true;
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.toplevel_gone(surface.wl_surface());
     }

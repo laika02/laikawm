@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    os::unix::net::UnixStream,
     path::PathBuf,
     process::{Child, Command as Process},
     sync::Arc,
@@ -27,6 +28,7 @@ use smithay::{
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
+            RegistrationToken,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -48,7 +50,8 @@ use smithay::{
         shell::{
             wlr_layer::WlrLayerShellState,
             xdg::{
-                SurfaceCachedState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
+                SurfaceCachedState, ToplevelSurface, XdgShellState, XdgToplevelSurfaceData,
+                decoration::XdgDecorationState,
             },
         },
         shm::ShmState,
@@ -56,25 +59,18 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
-use wm_core::{
-    Command, CommandError, Direction, LayoutParams, Model, Outcome, Rect, WindowId, WindowKind,
-    Zoom,
-};
+use wm_config::RuleEffect;
+use wm_core::{Command, CommandError, Direction, Model, Outcome, Rect, WindowId, WindowKind, Zoom};
 
-use crate::{
-    drag::Drag,
-    input::{KeyMode, ModKey},
-    nested::Backend,
-};
-
-/// Border width in logical pixels, drawn inside the tile.
-pub const BORDER: i32 = 2;
+use crate::{config::Settings, drag::Drag, ipc::Published, nested::Backend};
 
 pub struct MappedWindow {
     pub window: Window,
     /// Outer rectangle including the border. Kept while hidden.
     pub rect: Rect,
     pub kind: WindowKind,
+    /// Drawn inside `rect`.
+    pub border_width: i32,
     /// Edges that stay put if a floating client picks its own size.
     pub anchor: Vec<Direction>,
     pub visible: bool,
@@ -85,11 +81,7 @@ pub struct MappedWindow {
 impl MappedWindow {
     /// Where the window's visible geometry starts, inside the border.
     pub fn content(&self) -> Rect {
-        self.rect.inset(self.border_width())
-    }
-
-    pub fn border_width(&self) -> i32 {
-        if self.kind == WindowKind::Fullscreen { 0 } else { BORDER }
+        self.rect.inset(self.border_width)
     }
 
     /// Where the surface's own origin lies. It differs from `content` when
@@ -134,8 +126,17 @@ pub struct State {
     redraw_queued: bool,
     pub frame_timer_armed: bool,
 
-    pub mod_key: ModKey,
-    pub key_mode: KeyMode,
+    pub settings: Settings,
+    /// The active binding mode; `None` is the normal one.
+    pub mode: Option<String>,
+    /// The held key whose binding is repeating.
+    pub repeating: Option<(Keycode, RegistrationToken)>,
+    /// Window under the pointer at the last motion, for focus-follows-mouse.
+    pub hovered: Option<WindowId>,
+    pub subscribers: Vec<UnixStream>,
+    /// Something clients may have subscribed to has changed.
+    pub events_dirty: bool,
+    pub published: Published,
     /// Keys whose press triggered a binding; their release is ours too.
     pub swallowed_keys: Vec<Keycode>,
 
@@ -156,7 +157,7 @@ impl State {
         event_loop: &EventLoop<'static, State>,
         display: Display<State>,
         mut backend: Backend,
-        mod_key: ModKey,
+        settings: Settings,
     ) -> Result<Self> {
         let dh = display.handle();
         let handle = event_loop.handle();
@@ -195,7 +196,13 @@ impl State {
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(Default::default(), 400, 30).map_err(|e| anyhow!("keymap: {e:?}"))?;
+        let kb = &settings.current.keyboard;
+        let (delay, rate) = (kb.repeat_delay, kb.repeat_rate);
+        if seat.add_keyboard(crate::config::xkb(kb), delay, rate).is_err() {
+            tracing::warn!("no such keyboard layout: \"{}\", using the default", kb.layout);
+            seat.add_keyboard(Default::default(), delay, rate)
+                .map_err(|e| anyhow!("keymap: {e:?}"))?;
+        }
         seat.add_pointer();
 
         // These globals live as long as the display; their state is not needed.
@@ -235,7 +242,7 @@ impl State {
             loop_signal: event_loop.get_signal(),
             socket_name,
             ipc_path,
-            model: Model::new(Rect::new(0, 0, 1, 1), LayoutParams::default()),
+            model: Model::new(Rect::new(0, 0, 1, 1), settings.current.layout),
             windows: HashMap::new(),
             stack: Vec::new(),
             focused_layer: None,
@@ -249,8 +256,13 @@ impl State {
             damage_tracker,
             redraw_queued: false,
             frame_timer_armed: false,
-            mod_key,
-            key_mode: KeyMode::Normal,
+            settings,
+            mode: None,
+            repeating: None,
+            hovered: None,
+            subscribers: Vec::new(),
+            events_dirty: true,
+            published: Published::default(),
             swallowed_keys: Vec::new(),
             compositor_state: CompositorState::new_v6::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
@@ -287,12 +299,15 @@ impl State {
     pub fn sync(&mut self) {
         let placements = self.model.placements();
         self.stack = placements.iter().map(|p| p.window_id).collect();
+        self.events_dirty = true;
+        let border = self.settings.current.border_width;
         let focused = self.model.focused();
 
         for (id, mapped) in &mut self.windows {
             let place = placements.iter().find(|p| p.window_id == *id);
             if let Some(place) = place {
                 (mapped.rect, mapped.kind) = (place.rect, place.kind);
+                mapped.border_width = border_for(place.kind, border);
                 let c = mapped.content();
                 let overlap = Rectangle::from_size((c.w, c.h).into());
                 mapped.window.output_enter(&self.output, overlap);
@@ -382,20 +397,27 @@ impl State {
         if toplevel.is_initial_configure_sent() {
             return;
         }
-        if wants_floating(toplevel) && unmapped.zoom.is_none() {
-            // No size: the client knows best how large its dialog should be.
-            set_pending(toplevel, None, WindowKind::Floating);
+        let rules = self.rules_for(toplevel);
+        let zoom = unmapped.zoom.or(zoom_of(&rules));
+        if rules.floating.unwrap_or_else(|| wants_floating(toplevel)) && zoom.is_none() {
+            // Without a rule, the client knows best how large it should be.
+            set_pending(toplevel, rules.size, WindowKind::Floating);
         } else {
             // Predict the tile on a scratch copy, so the first frame already
             // has the right size without reserving space for a client that
             // may never draw.
             let mut trial = self.model.clone();
             let id = trial.add_window();
-            if unmapped.zoom.is_some() && trial.focused() == Some(id) {
-                trial.set_zoom(id, unmapped.zoom);
+            if let Some(workspace) = rules.workspace {
+                trial.assign(id, workspace);
+                // Its size there, not whether it is visible, is the question.
+                let _ = trial.apply(&Command::SelectWorkspace { workspace });
+            }
+            if zoom.is_some() && trial.focused() == Some(id) {
+                trial.set_zoom(id, zoom);
             }
             if let Some(place) = trial.placement(id) {
-                let border = if place.kind == WindowKind::Fullscreen { 0 } else { BORDER };
+                let border = border_for(place.kind, self.settings.current.border_width);
                 let c = place.rect.inset(border);
                 set_pending(toplevel, Some((c.w, c.h)), place.kind);
             }
@@ -405,14 +427,21 @@ impl State {
 
     fn map(&mut self, UnmappedWindow { window, zoom }: UnmappedWindow) {
         window.on_commit();
-        let dialog = window.toplevel().filter(|t| wants_floating(t));
+        let rules = window.toplevel().map(|t| self.rules_for(t)).unwrap_or_default();
+        let zoom = zoom.or(zoom_of(&rules));
+        let border = 2 * self.settings.current.border_width;
+        let dialog =
+            window.toplevel().filter(|t| rules.floating.unwrap_or_else(|| wants_floating(t)));
         let id = if let Some(toplevel) = dialog {
-            let size = window.geometry().size;
+            let size = rules.size.unwrap_or_else(|| window.geometry().size.into());
             let parent = toplevel.parent().and_then(|p| self.window_id(&p));
-            self.model.add_floating(size.w + 2 * BORDER, size.h + 2 * BORDER, parent)
+            self.model.add_floating(size.0 + border, size.1 + border, parent)
         } else {
             self.model.add_window()
         };
+        if let Some(workspace) = rules.workspace {
+            self.model.assign(id, workspace);
+        }
         // Not if it was put behind someone else's fullscreen window.
         if zoom.is_some() && self.model.focused() == Some(id) {
             self.model.set_zoom(id, zoom);
@@ -422,12 +451,19 @@ impl State {
             window,
             rect: Rect::default(),
             kind: WindowKind::Tiled,
+            border_width: 0,
             anchor: Vec::new(),
             visible: false,
             border: Default::default(),
         };
         self.windows.insert(id, mapped);
         self.sync();
+    }
+
+    fn rules_for(&self, toplevel: &ToplevelSurface) -> RuleEffect {
+        let (app_id, title) = identity(toplevel);
+        let text = Option::unwrap_or_default;
+        self.settings.current.rules_for(&text(app_id), &text(title))
     }
 
     /// A floating client may refuse the size it was given, or change size on
@@ -446,7 +482,8 @@ impl State {
         if acked != Some((asked.w, asked.h).into()) || actual == (asked.w, asked.h).into() {
             return;
         }
-        let (w, h) = (actual.w + 2 * BORDER, actual.h + 2 * BORDER);
+        let border = 2 * mapped.border_width;
+        let (w, h) = (actual.w + border, actual.h + border);
         if self.model.float_resized(id, w, h, &mapped.anchor) {
             self.sync();
         }
@@ -652,6 +689,28 @@ impl UnmappedWindow {
     fn is(&self, surface: &WlSurface) -> bool {
         self.window.toplevel().is_some_and(|t| t.wl_surface() == surface)
     }
+}
+
+fn border_for(kind: WindowKind, width: i32) -> i32 {
+    if kind == WindowKind::Fullscreen { 0 } else { width }
+}
+
+fn zoom_of(rules: &RuleEffect) -> Option<Zoom> {
+    match (rules.fullscreen, rules.maximized) {
+        (Some(true), _) => Some(Zoom::Fullscreen),
+        (_, Some(true)) => Some(Zoom::Maximized),
+        _ => None,
+    }
+}
+
+/// App id and title.
+pub fn identity(toplevel: &ToplevelSurface) -> (Option<String>, Option<String>) {
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        let data = data.lock().ok()?;
+        Some((data.app_id.clone(), data.title.clone()))
+    })
+    .unwrap_or_default()
 }
 
 /// Dialogs and windows that cannot be resized make poor tiles.

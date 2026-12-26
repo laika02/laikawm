@@ -19,6 +19,8 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 |---|---|---|
 | `system.version` | | `version` |
 | `system.quit` | | `quit` |
+| `config.reload` | | `reload` |
+| `events.subscribe` | | `subscribe` |
 | `state.get` | | `get [windows\|workspaces\|output]` |
 | `window.focus` | `window_id` | `focus-window ID` |
 | `window.focus_direction` | `direction` | `focus DIR` |
@@ -55,4 +57,27 @@ refuse.
 | -32601, -32602 | Unknown method; bad params |
 | -32000 | Understood but impossible, e.g. no such window |
 
-Not implemented: subscriptions, atomic layout edits.
+## Events
+
+`events.subscribe` answers with `{"seq":N,"state":...}`, the same state as
+`state.get`. After that the connection also carries notifications:
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{"event":"mode_changed","mode":"resize","revision":12,"seq":4}}
+```
+
+| `event` | Payload |
+|---|---|
+| `window_opened`, `window_changed` | `window`, complete |
+| `window_closed` | `window_id` |
+| `workspaces_changed`, `output_changed` | `workspaces`, `output`, complete |
+| `mode_changed` | `mode`, null for the normal one |
+| `config_changed` | `config`: `path` and `error` |
+
+`seq` rises by one per event; the first follows the `seq` of the reply. Events
+describe settled states, so several quick changes may arrive as one. A change
+of only `client_size` sends nothing. A subscriber that stops reading is
+disconnected once its socket buffer is full; subscribe again to resume from a
+new snapshot.
+
+Not implemented: event filters, atomic layout edits.
