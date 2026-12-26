@@ -455,6 +455,57 @@ fn scratchpad_cycles() {
 }
 
 #[test]
+fn swallowing_keeps_the_place() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    let before = m.placements();
+    let film = m.add_swallowing(b).unwrap();
+    assert_eq!(m.focused(), Some(c), "it had no focus to pass on");
+    assert_eq!(m.placements().len(), 3);
+    assert_eq!(rect(&m, film), before.iter().find(|p| p.window_id == b).unwrap().rect);
+    assert!(m.is_swallowed(b) && m.workspace_of(b).is_none());
+    assert_eq!(m.add_swallowing(b), None, "it is hidden already");
+
+    // Fullscreen ends with the film, and the terminal is where it was.
+    focus(&mut m, film);
+    m.apply(&Command::ToggleFullscreen {}).unwrap();
+    assert!(m.remove_window(film));
+    assert_eq!(m.placements(), before);
+    assert_eq!(m.focused(), Some(b));
+    assert!(!m.is_swallowed(b));
+
+    // Wherever the window went meanwhile, the terminal comes back there.
+    let film = m.add_swallowing(b).unwrap();
+    m.assign(film, WorkspaceId(3));
+    m.remove_window(film);
+    assert_eq!(m.workspace_of(b), Some(WorkspaceId(3)));
+
+    // The terminal may close first.
+    let film = m.add_swallowing(a).unwrap();
+    assert!(m.remove_window(a));
+    assert!(m.workspace_of(film).is_some());
+    assert!(m.remove_window(film));
+    assert_eq!(m.workspace_of(a), None);
+}
+
+#[test]
+fn swallowing_nests_and_works_in_tabs() {
+    let mut m = model();
+    let (a, b) = (m.add_window(), m.add_window());
+    m.apply(&Command::JoinTabs { direction: Direction::Left }).unwrap();
+    let c = m.add_swallowing(b).unwrap();
+    assert_eq!(m.tabs_of(a).unwrap().windows, [a, c]);
+    assert_eq!(m.tabs_of(a).unwrap().active, c);
+    let d = m.add_swallowing(c).unwrap();
+    // The one in the middle goes; the first is still behind the last.
+    m.remove_window(c);
+    assert!(m.is_swallowed(b));
+    m.remove_window(d);
+    assert_eq!(m.tabs_of(a).unwrap().windows, [a, b]);
+    assert_eq!(m.focused(), Some(b));
+}
+
+#[test]
 fn sticky_windows_follow() {
     let mut m = model();
     let a = m.add_window();
@@ -764,6 +815,7 @@ fn direction() -> impl Strategy<Value = Direction> {
 enum Op {
     Open,
     Dialog(i32, i32),
+    Swallow(usize),
     Close(usize),
     Drop(u64, f64, f64),
     /// Plugs in or unplugs one of three outputs.
@@ -822,6 +874,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => Just(Op::Open),
         1 => (1i32..5000, 1i32..5000).prop_map(|(w, h)| Op::Dialog(w, h)),
+        1 => any::<usize>().prop_map(Op::Swallow),
         2 => any::<usize>().prop_map(Op::Close),
         3 => (0u64..12, 0.0..1.0, 0.0..1.0).prop_map(|(w, x, y)| Op::Drop(w, x, y)),
         2 => (0usize..3).prop_map(Op::Plug),
@@ -849,7 +902,10 @@ proptest! {
                 Op::Dialog(w, h) if open.len() < 10 => {
                     open.push(m.add_floating(w, h, open.first().copied()));
                 }
-                Op::Open | Op::Dialog(..) => {}
+                Op::Swallow(n) if (1..10).contains(&open.len()) => {
+                    open.extend(m.add_swallowing(open[n % open.len()]));
+                }
+                Op::Open | Op::Dialog(..) | Op::Swallow(_) => {}
                 Op::Close(n) if !open.is_empty() => {
                     let id = open.remove(n % open.len());
                     prop_assert!(m.remove_window(id));
@@ -896,6 +952,7 @@ proptest! {
                 })
                 .collect();
             all.extend(open.iter().filter(|w| m.is_in_scratchpad(**w)));
+            all.extend(open.iter().filter(|w| m.is_swallowed(**w)));
             all.sort();
             let mut expected = open.clone();
             expected.sort();

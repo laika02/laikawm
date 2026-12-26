@@ -11,7 +11,6 @@ use smithay::{
             utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::{GlesRenderer, element::PixelShaderElement},
-        utils::CommitCounter,
     },
     desktop::{PopupManager, layer_map_for_output},
     render_elements,
@@ -220,21 +219,16 @@ impl State {
             let clip: Rectangle<i32, Physical> =
                 Rectangle::<i32, Logical>::new(Point::from((c.x, c.y)) - corner, (c.w, c.h).into())
                     .to_physical_precise_round(scale);
+            let opacity = mapped.look.opacity * fade;
+            let contents = mapped.contents((c.w, c.h).into(), scale);
             let elements: Vec<Surface> = render_elements_from_surface_tree(
                 renderer,
                 &surface,
                 physical(origin),
                 scale,
-                mapped.look.opacity * fade,
+                opacity,
                 Kind::Unspecified,
             );
-            // While a window changes size, what the client last drew fills it.
-            let stretch = |to: i32, from: i32| match mapped.motion {
-                Some(_) => to as f64 / from.max(1) as f64,
-                None => 1.0,
-            };
-            let stretch =
-                Scale::from((stretch(c.w, geometry.size.w), stretch(c.h, geometry.size.h)));
             let pivot = clip.loc;
             // Under a tab strip or fullscreen, corners stay square.
             let fullscreen = mapped.kind == WindowKind::Fullscreen;
@@ -269,9 +263,14 @@ impl State {
                     dim: if dims { style.dim_inactive as f32 } else { 0.0 },
                 };
             }
+            if let Some(shaders) = shaders {
+                let (one, radius) = (Scale::from(1.0), px(inner_radius));
+                let rest = |p: &Piece| p.picture(shaders, clip, one, radius, opacity).into();
+                tiles.extend(contents.rest.iter().map(rest));
+            }
             tiles.extend(elements.into_iter().filter_map(|e| {
                 let texture = texture_size(&e);
-                let e = RescaleRenderElement::from_element(e, pivot, stretch);
+                let e = RescaleRenderElement::from_element(e, pivot, contents.stretch);
                 let styled = Styled::new(e, texture, shaders, clip, scale, px(inner_radius))?;
                 Some(styled.map_or_else(Element::from, Element::from))
             }));
@@ -346,22 +345,9 @@ impl State {
                 c.w as f64 / client.w.max(1) as f64,
                 c.h as f64 / client.h.max(1) as f64,
             ));
-            leaving.extend(ghost.drawn.pieces.iter().map(|piece| {
-                let mut dst = piece.rect.to_f64().upscale(stretch).to_i32_round();
-                dst.loc += clip.loc;
-                Element::from(Picture {
-                    id: piece.id.clone(),
-                    commit: CommitCounter::default(),
-                    program: shaders.clone(),
-                    texture: piece.texture.clone(),
-                    src: piece.src,
-                    dst,
-                    transform: piece.transform,
-                    window: clip,
-                    radius,
-                    alpha: ghost.opacity * fade,
-                })
-            }));
+            let alpha = ghost.opacity * fade;
+            let picture = |p: &Piece| p.picture(shaders, clip, stretch, radius, alpha).into();
+            leaving.extend(ghost.drawn.pieces.iter().map(picture));
             if ghost.blur && !fullscreen {
                 leaving.extend(behind(&ghost.backdrop, clip, radius, fade));
             }

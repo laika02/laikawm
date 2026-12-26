@@ -20,6 +20,10 @@
   direction now stays with its window, and directional focus returns to the
   neighbour used last.
 - `quit confirm=#true` asks first.
+- `window-rule { swallow #true; }`: programs take the place of the terminal
+  they were started from.
+- Window contents keep still while a window changes size, rather than being
+  stretched.
 - The pointer is no longer cut off and magnified on scaled displays.
 - `profiler on` shows frame times on screen; `laikactl profile` prints them.
 - Workspace swipes follow the fingers. Live blur, also behind bars and

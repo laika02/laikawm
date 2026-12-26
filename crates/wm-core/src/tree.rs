@@ -469,6 +469,18 @@ impl Tree {
         true
     }
 
+    /// Puts `new` exactly where `old` is, also within a group of tabs.
+    pub(crate) fn replace(&mut self, old: WindowId, new: WindowId) {
+        match self.root.as_mut().and_then(|r| r.find_mut(old)) {
+            Some(Node::Tabs(tabs)) => {
+                let slots = tabs.windows.iter_mut().chain([&mut tabs.active]);
+                slots.filter(|w| **w == old).for_each(|w| *w = new);
+            }
+            Some(tile) => *tile = Node::Window(new),
+            None => {}
+        }
+    }
+
     /// Removes and returns the whole tile holding a window.
     pub(crate) fn take(&mut self, id: WindowId) -> Option<Node> {
         let tile = self.root.as_ref()?.find(id)?.clone();

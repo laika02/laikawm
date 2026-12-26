@@ -119,7 +119,8 @@ The others are `window-close`, `window-move` (also resizing) and
 `workspace-switch`. `curve` takes `"linear"`, `"ease"`, `"ease-in"`,
 `"ease-out"`, `"ease-in-out"` or the numbers of a CSS `cubic-bezier()`. A
 duration of 0 turns one off. Only the picture is animated: focus, clicks and
-IPC go by the final places at once. Dragging is never animated.
+IPC go by the final places at once. When a window changes size its contents
+are not stretched; the edge moves over them. Dragging is never animated.
 
 ## Swipes
 
@@ -239,6 +240,26 @@ anchored. If several rules apply, later ones win setting by setting.
 
 Settings: `floating`, `size` (content, floating windows only), `workspace`,
 `maximized`, `fullscreen`, `sticky`, `border` (width), `opacity` (0-1), `dim`
-(`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it). Rules apply when a window opens; later
+(`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it),
+`swallow` (see below). Rules apply when a window opens; later
 title changes have no effect. Changed `border`, `opacity`, `dim` and `blur` rules also
 reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.
+
+### Swallowing
+
+```kdl
+window-rule { match app-id="^Alacritty$"; swallow #true; }
+window-rule { match app-id="^org\\.example\\.Viewer$"; swallow #false; }
+```
+
+`swallow #true` marks terminals: a program started from one takes its exact
+place, be that a tile, a tab or a floating window. The terminal is hidden
+until the program closes, and then returns to wherever the program was. With
+`#false`, a program always opens beside its terminal.
+
+What counts is that the program's process descends from the terminal's, not
+its name or title. So these open normally: detached programs, dialogs and
+floating windows, windows with a `workspace` rule, X11 programs (they all
+belong to xwayland-satellite), a second window of the same program, and
+anything from a terminal whose process has several windows, as with
+`alacritty msg create-window` or `foot --server`.

@@ -651,6 +651,7 @@ impl Source<'_> {
                 "sticky" => effect.sticky = Some(self.boolean(n)?),
                 "dim" => effect.dim = Some(self.boolean(n)?),
                 "blur" => effect.blur = Some(self.boolean(n)?),
+                "swallow" => effect.swallow = Some(self.boolean(n)?),
                 "border" => effect.border = Some(self.int(n, 0, 50)?),
                 "opacity" => effect.opacity = Some(self.float(n, 0.0, 1.0)?),
                 "size" => {

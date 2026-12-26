@@ -427,6 +427,8 @@ impl State {
                     "urgent": self.urgent.contains(id),
                     "sticky": self.model.is_sticky(*id),
                     "scratchpad": self.model.is_in_scratchpad(*id),
+                    // Hidden while a program started from it has its place.
+                    "swallowed": self.model.is_swallowed(*id),
                     // Windows sharing its tile, itself included.
                     "tabs": self.model.tabs_of(*id).map(|t| &t.windows),
                     "kind": m.kind,

@@ -316,6 +316,15 @@ impl Workspace {
         float
     }
 
+    /// Puts `new` in the place of `old`, focus included.
+    fn replace(&mut self, old: WindowId, new: WindowId) {
+        self.tree.replace(old, new);
+        let floating = self.floating.iter_mut().map(|(w, _)| w);
+        let zoomed = self.zoom.iter_mut().map(|(w, _)| w);
+        let all = floating.chain(&mut self.history).chain(zoomed);
+        all.filter(|w| **w == old).for_each(|w| *w = new);
+    }
+
     /// Takes a window out of the tree. If it was in a group, returns the tab
     /// that is visible now: the one used last.
     fn untile(&mut self, id: WindowId) -> Option<WindowId> {
@@ -422,6 +431,9 @@ pub struct Model {
     scratch_shown: BTreeSet<WindowId>,
     /// Always floating.
     sticky: BTreeSet<WindowId>,
+    /// Windows hidden behind the one that took their place, which is the key,
+    /// and how they were zoomed. They are on no workspace.
+    swallowed: BTreeMap<WindowId, (WindowId, Option<Zoom>)>,
     next_window: u64,
     next_output: u64,
     revision: u64,
@@ -446,6 +458,7 @@ impl Model {
             scratchpad: Vec::new(),
             scratch_shown: BTreeSet::new(),
             sticky: BTreeSet::new(),
+            swallowed: BTreeMap::new(),
             next_window: 1,
             next_output: 1,
             revision: 0,
@@ -877,7 +890,74 @@ impl Model {
         }
     }
 
+    /// Adds a window that takes the exact place of `host`, which is hidden
+    /// until the new one closes. `None` if `host` is on no workspace.
+    pub fn add_swallowing(&mut self, host: WindowId) -> Option<WindowId> {
+        let workspace = self.workspace_of(host)?;
+        let zoom = self.workspaces[&workspace].zoom.filter(|(w, _)| *w == host).map(|(_, z)| z);
+        let id = self.new_id();
+        self.replace(host, id);
+        self.swallowed.insert(id, (host, zoom));
+        Some(id)
+    }
+
+    /// Whether a window is hidden behind one that took its place.
+    pub fn is_swallowed(&self, id: WindowId) -> bool {
+        self.swallowed.values().any(|(w, _)| *w == id)
+    }
+
+    /// Gives the place of `old` and everything chosen for it to `new`.
+    fn replace(&mut self, old: WindowId, new: WindowId) {
+        for ws in self.workspaces.values_mut() {
+            ws.replace(old, new);
+        }
+        for (w, _) in self.scratchpad.iter_mut().filter(|(w, _)| *w == old) {
+            *w = new;
+        }
+        if let Some(axis) = self.splits.remove(&old) {
+            self.splits.insert(new, axis);
+        }
+        if let Some(rect) = self.remembered.remove(&old) {
+            self.remembered.insert(new, rect);
+        }
+        for set in [&mut self.sticky, &mut self.scratch_shown] {
+            if set.remove(&old) {
+                set.insert(new);
+            }
+        }
+    }
+
+    /// Handles the end of a window that hides another or is hidden itself.
+    /// Returns whether it was one.
+    fn unswallow(&mut self, id: WindowId) -> bool {
+        let behind = self.swallowed.remove(&id);
+        let front = self.swallowed.iter().find(|(_, (w, _))| *w == id).map(|(w, _)| *w);
+        match (front, behind) {
+            (Some(front), Some(behind)) => {
+                self.swallowed.insert(front, behind);
+            }
+            (Some(front), None) => {
+                self.swallowed.remove(&front);
+            }
+            (None, Some((host, zoom))) => {
+                self.replace(id, host);
+                // A film may have been fullscreen; its terminal was not.
+                for ws in self.workspaces.values_mut() {
+                    if ws.zoom.is_some_and(|z| z.0 == host && Some(z.1) != zoom) {
+                        ws.zoom = None;
+                    }
+                }
+            }
+            (None, None) => return false,
+        }
+        true
+    }
+
     pub fn remove_window(&mut self, id: WindowId) -> bool {
+        if self.unswallow(id) {
+            self.revision += 1;
+            return true;
+        }
         self.make_way(id);
         if let Some(ws) = self.workspaces.values_mut().find(|ws| ws.contains(id)) {
             ws.remove(id);

@@ -130,6 +130,22 @@ def animations(t):
     wait("arrival", lambda: t.screenshot("moved")(*there) == FOCUSED, 4)
     step("a swapped window travels, and arrives where the model says")
 
+    # The window on the left now; its prompt is at the top left.
+    t.ctl("focus-window", b["id"])
+    time.sleep(1.6)
+    x, y, w, h = rect_of(t.window(b["id"]))
+    text = lambda pixel: [pixel(i, j) for i in range(x + 4, x + 104) for j in range(y + 4, y + 24)]
+    still = text(t.screenshot("text"))
+    assert len(set(still)) > 2, "no text to look at"
+    for direction in ("right", "left"):
+        t.ctl("resize", direction, 200)
+        for _ in range(3):
+            time.sleep(0.25)
+            assert text(t.screenshot("resizing")) == still, f"text moved on the way {direction}"
+        time.sleep(1.2)
+    t.ctl("focus-window", a["id"])
+    step("contents keep still while their window changes size")
+
     where = center(t.window(a["id"]))
     background = t.screenshot("before")(1, 1)
     t.ctl("workspace", 2)

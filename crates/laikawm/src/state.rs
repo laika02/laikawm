@@ -669,7 +669,9 @@ impl State {
             // has the right size without reserving space for a client that
             // may never draw.
             let mut trial = self.model.clone();
-            let id = trial.add_window();
+            let host = self.host_for(toplevel, &rules);
+            let id = host.and_then(|h| trial.add_swallowing(h));
+            let id = id.unwrap_or_else(|| trial.add_window());
             if let Some(workspace) = rules.workspace {
                 trial.assign(id, workspace);
                 // Its size there, not whether it is visible, is the question.
@@ -700,7 +702,12 @@ impl State {
             let parent = toplevel.parent().and_then(|p| self.window_id(&p));
             self.model.add_floating(size.0 + border, size.1 + border, parent)
         } else {
-            self.model.add_window()
+            let host = window.toplevel().and_then(|t| self.host_for(t, &rules));
+            if host.is_some() && self.drag.as_ref().map(|d| d.window) == host {
+                self.cancel_drag();
+            }
+            let id = host.and_then(|h| self.model.add_swallowing(h));
+            id.unwrap_or_else(|| self.model.add_window())
         };
         if let Some(workspace) = rules.workspace {
             self.model.assign(id, workspace);
@@ -771,7 +778,7 @@ impl State {
         }
     }
 
-    fn rules_for(&self, toplevel: &ToplevelSurface) -> RuleEffect {
+    pub fn rules_for(&self, toplevel: &ToplevelSurface) -> RuleEffect {
         let (app_id, title) = identity(toplevel);
         let text = Option::unwrap_or_default;
         self.settings.current.rules_for(&text(app_id), &text(title))

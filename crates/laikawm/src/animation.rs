@@ -9,6 +9,7 @@ use smithay::{
             Element, Id, surface::WaylandSurfaceRenderElement, surface::WaylandSurfaceTexture,
         },
         gles::{GlesRenderer, GlesTexture},
+        utils::CommitCounter,
     },
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
@@ -16,7 +17,7 @@ use wm_config::{Animation, Color};
 use wm_core::{OutputId, Placement, Rect, WindowId, WindowKind, WorkspaceId};
 
 use crate::{
-    effects::Frame,
+    effects::{Frame, Picture, Shaders},
     state::{MappedWindow, State},
 };
 
@@ -30,6 +31,25 @@ pub struct Motion {
     fade: f32,
     start: Instant,
     animation: Animation,
+    /// While its size changes.
+    old: Option<Old>,
+}
+
+/// What a window showed before it changed size. Contents are not stretched
+/// to fit a moving edge: they would jump as soon as the client adapts, which
+/// happens somewhere along the way. The edge passes over them instead.
+struct Old {
+    pieces: Vec<Piece>,
+    /// The client has drawn itself at its new size. What it no longer
+    /// covers, and only that, is still in `pieces`.
+    adapted: bool,
+}
+
+/// How to draw the contents of a window right now.
+pub struct Contents {
+    pub stretch: Scale<f64>,
+    /// Earlier contents, where the client has nothing to show any more.
+    pub rest: Vec<Piece>,
 }
 
 /// One texture of a window as it was last drawn.
@@ -114,6 +134,47 @@ impl Piece {
         let (src, transform) = (element.src(), element.transform());
         Some(Self { id: Id::new(), texture: texture.clone(), src, rect, transform })
     }
+
+    /// The part of it in an area, given relative to the window's content.
+    fn within(&self, area: Rectangle<i32, Physical>) -> Option<Self> {
+        let rect = self.rect.intersection(area).filter(|r| !r.is_empty())?;
+        if self.transform != Transform::Normal {
+            return None;
+        }
+        let (x, y) =
+            (self.src.size.w / self.rect.size.w as f64, self.src.size.h / self.rect.size.h as f64);
+        let offset = rect.loc - self.rect.loc;
+        let src = Rectangle::new(
+            self.src.loc + Point::from((offset.x as f64 * x, offset.y as f64 * y)),
+            (rect.size.w as f64 * x, rect.size.h as f64 * y).into(),
+        );
+        Some(Self { id: Id::new(), src, rect, ..self.clone() })
+    }
+
+    /// Draws it stretched, inside a window that covers `window`.
+    pub fn picture(
+        &self,
+        shaders: &Shaders,
+        window: Rectangle<i32, Physical>,
+        stretch: Scale<f64>,
+        radius: f32,
+        alpha: f32,
+    ) -> Picture {
+        let mut dst = self.rect.to_f64().upscale(stretch).to_i32_round();
+        dst.loc += window.loc;
+        Picture {
+            id: self.id.clone(),
+            commit: CommitCounter::default(),
+            program: shaders.clone(),
+            texture: self.texture.clone(),
+            src: self.src,
+            dst,
+            transform: self.transform,
+            window,
+            radius,
+            alpha,
+        }
+    }
 }
 
 impl MappedWindow {
@@ -124,6 +185,47 @@ impl MappedWindow {
         let at = progress(m.start, &m.animation, now);
         (between(m.from, to, at), mix(m.fade, 1.0, at))
     }
+
+    /// How to show its contents in `space`, the part of the moving window
+    /// that is for the client.
+    pub fn contents(&mut self, space: Size<i32, Logical>, scale: Scale<f64>) -> Contents {
+        let content = self.content();
+        let target = Size::<i32, Logical>::from((content.w, content.h));
+        let mut out = Contents { stretch: Scale::from(1.0), rest: Vec::new() };
+        let Some(motion) = &mut self.motion else { return out };
+        let Some(old) = &mut motion.old else {
+            // It opens or slides, and is as large as it will be.
+            let part = |to: i32, from: i32| to as f64 / from.max(1) as f64;
+            out.stretch = (part(space.w, target.w), part(space.h, target.h)).into();
+            return out;
+        };
+        if !old.adapted {
+            let acked = self.window.toplevel().and_then(|t| t.with_committed_state(|s| s?.size));
+            if acked != Some(target) {
+                return out;
+            }
+            old.adapted = true;
+            old.pieces = uncovered(&old.pieces, target.to_physical_precise_round(scale));
+        }
+        out.rest = old.pieces.clone();
+        out
+    }
+
+    /// The picture to keep when it is about to go to `to`.
+    fn old_for(&mut self, to: Rect) -> Option<Old> {
+        let resized = (to.w, to.h) != (self.rect.w, self.rect.h);
+        let previous = self.motion.take().and_then(|m| m.old);
+        let kept = previous.filter(|o| !resized || !o.adapted);
+        kept.or_else(|| resized.then(|| Old { pieces: self.drawn.pieces.clone(), adapted: false }))
+    }
+}
+
+/// What is to the right of and below an area of this size.
+fn uncovered(pieces: &[Piece], covered: Size<i32, Physical>) -> Vec<Piece> {
+    const FAR: i32 = 1 << 20;
+    let right = Rectangle::new((covered.w, 0).into(), (FAR, FAR).into());
+    let below = Rectangle::new((0, covered.h).into(), (covered.w, FAR).into());
+    pieces.iter().flat_map(|p| [p.within(right), p.within(below)]).flatten().collect()
 }
 
 impl Ghost {
@@ -219,7 +321,13 @@ impl State {
             (old != new).then_some(if new > old { width } else { -width })
         };
         let start = |from, fade, animation: Animation| {
-            (!animation.duration.is_zero()).then_some(Motion { from, fade, start: now, animation })
+            (!animation.duration.is_zero()).then_some(Motion {
+                from,
+                fade,
+                start: now,
+                animation,
+                old: None,
+            })
         };
         for (id, mapped) in &mut self.windows {
             let Some(place) = placements.iter().find(|p| p.window_id == *id) else {
@@ -272,7 +380,11 @@ impl State {
                     mapped.motion = None;
                 }
             } else if mapped.rect != to {
+                let old = mapped.old_for(to);
                 mapped.motion = start(seen.0, seen.1, style.window_move);
+                if let Some(motion) = &mut mapped.motion {
+                    motion.old = old;
+                }
             } else if shift != 0 {
                 mapped.motion = start(seen.0, seen.1, style.workspace_switch);
             }

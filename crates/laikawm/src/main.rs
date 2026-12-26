@@ -24,6 +24,7 @@ mod prompt;
 mod protocols;
 mod render;
 mod state;
+mod swallow;
 mod swipe;
 mod workspaces;
 mod xwayland;

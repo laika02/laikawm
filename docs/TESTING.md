@@ -12,6 +12,7 @@ python3 tests/nested_desktop.py target/debug    # lock, capture, effects
 python3 tests/nested_effects.py target/debug    # batches, hooks, night light, animations, blur
 python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_x11.py target/debug        # X11 programs
+python3 tests/nested_swallow.py target/debug    # terminals and what they start
 ```
 
 The end-to-end tests start a private headless labwc, run laikawm in it with

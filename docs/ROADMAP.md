@@ -11,7 +11,7 @@ Milestones and their acceptance gates are defined in
 | M3 Configuration and public IPC | KDL, reload, rules, events, layout batches and hooks work; no QML client |
 | M4 Native hardware and session | Runs on one laptop; external displays, suspend and lid unconfirmed |
 | M5 Interoperability | Mostly there: X11, capture, workspaces, input methods; gaps listed in [PROTOCOLS.md](PROTOCOLS.md) |
-| M6 Appearance and gestures | Corners, shadows, dimming, opacity, blur, animations, tracked swipes; no native Alt+Tab or swallowing |
+| M6 Appearance and gestures | Corners, shadows, dimming, opacity, blur, animations, tracked swipes; swallowing; no native Alt+Tab |
 | M7 Performance, gaming, color | Not started |
 | M8 Packaging and shell | Not started |
 

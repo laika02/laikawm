@@ -257,6 +257,9 @@ profiler off
 // Blur behind a translucent bar or launcher.
 // layer-rule { match namespace="^waybar$"; blur #true; }
 
+// Programs started from a terminal take its place while they are open.
+// window-rule { match app-id="^Alacritty$"; swallow #true; }
+
 // window-rule {
 //     match app-id="^org\\.pulseaudio\\.pavucontrol$"
 //     floating #true

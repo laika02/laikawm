@@ -127,6 +127,9 @@ pub struct RuleEffect {
     /// Whether to dim it while it has no focus.
     pub dim: Option<bool>,
     pub blur: Option<bool>,
+    /// `true`: programs started from it take its place while they are open.
+    /// `false`: it never takes the place of another.
+    pub swallow: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +254,7 @@ impl Config {
                 out.opacity = e.opacity.or(out.opacity);
                 out.dim = e.dim.or(out.dim);
                 out.blur = e.blur.or(out.blur);
+                out.swallow = e.swallow.or(out.swallow);
             }
         }
         out
