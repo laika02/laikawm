@@ -19,6 +19,12 @@ appearance {
         focused "#89aabb"
         unfocused "#353c46"
     }
+    // The strip on top of tiles that hold several tabs.
+    tabs {
+        height 10
+        active "#89aabb"
+        inactive "#353c46"
+    }
 }
 
 focus {
@@ -80,6 +86,9 @@ binds {
     Mod+V { split "vertical"; }
 
     Mod+R { enter-mode "resize"; }
+    Mod+T { enter-mode "tabs"; }
+    Mod+N { next-tab; }
+    Mod+P { previous-tab; }
     Mod+M { maximize-toggle; }
     Mod+F { fullscreen-toggle; }
     Mod+Shift+Space { float-toggle; }
@@ -130,6 +139,22 @@ mode "resize" {
     Down repeat=#true { resize "down" 20; }
     Up repeat=#true { resize "up" 20; }
     Right repeat=#true { resize "right" 20; }
+    Escape { exit-mode; }
+    Return { exit-mode; }
+}
+
+// Join the neighbour's tile, or leave the group again.
+mode "tabs" {
+    H { join-tabs "left"; exit-mode; }
+    J { join-tabs "down"; exit-mode; }
+    K { join-tabs "up"; exit-mode; }
+    L { join-tabs "right"; exit-mode; }
+    Left { join-tabs "left"; exit-mode; }
+    Down { join-tabs "down"; exit-mode; }
+    Up { join-tabs "up"; exit-mode; }
+    Right { join-tabs "right"; exit-mode; }
+    D { detach-tab; exit-mode; }
+    U { ungroup-tabs; exit-mode; }
     Escape { exit-mode; }
     Return { exit-mode; }
 }

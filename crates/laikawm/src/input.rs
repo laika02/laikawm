@@ -15,7 +15,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use wm_config::{Action, Bind, Key, Mods};
-use wm_core::Command;
+use wm_core::{Command, WindowId};
 
 use crate::state::State;
 
@@ -233,6 +233,13 @@ impl State {
         }
     }
 
+    /// The tab under the pointer in a window's strip.
+    fn tab_at(&self, window: WindowId) -> Option<WindowId> {
+        let at = self.seat.get_pointer()?.current_location();
+        let mapped = self.windows.get(&window)?;
+        mapped.tab_rects().find(|(_, r)| r.contains(at.x, at.y)).map(|(id, _)| id)
+    }
+
     /// Focuses the output under the pointer, unless it has focus.
     fn focus_output_at(&mut self, at: Point<f64, Logical>) {
         let output = self.screen_at(at).map(|s| s.id);
@@ -269,7 +276,7 @@ impl State {
             && !pointer.is_grabbed()
             && let Some(window_id) = self.window_at(pointer.current_location())
         {
-            self.command(Command::Focus { window_id });
+            self.command(Command::Focus { window_id: self.tab_at(window_id).unwrap_or(window_id) });
             if self.only_mod_held() && matches!(button, BTN_LEFT | BTN_RIGHT) {
                 if button == BTN_LEFT {
                     self.start_move(window_id, button, false);

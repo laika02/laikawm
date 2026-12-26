@@ -75,6 +75,12 @@ same holds when plugging in.
 The one its middle is on. It is drawn wherever it reaches, except over a
 fullscreen window on another output.
 
+## ADR-13: Tabs only on request
+
+Only `tabs.join` creates or extends a group. New windows split beside it, and
+dropping on a tile's centre swaps. Closing the active tab shows the tab used
+before it, rather than moving focus to another tile.
+
 ## Open
 
 - **License:** the owner's decision. Dependencies are all permissive.

@@ -21,7 +21,9 @@ import threading
 import time
 
 BORDER = 2
+TAB_BAR = 10
 FOCUSED = (0x89, 0xAA, 0xBB)
+UNFOCUSED = (0x35, 0x3C, 0x46)
 # Linux evdev codes.
 KEY = dict(esc=1, enter=28, ctrl=29, shift=42, alt=56, right=106, left=105)
 KEY |= {c: 2 + i for i, c in enumerate("1234567890")}
@@ -264,11 +266,12 @@ class Session:
         def probe():
             ws = self.windows()
             fits = all(
-                w["client_size"][side] == w["rect"][side] - 2 * edge
+                w["client_size"][side] == w["rect"][side] - 2 * edge - bar
                 for w in ws
                 if w["visible"]
                 for edge in [0 if w["kind"] == "fullscreen" else border]
                 for side in "wh"
+                for bar in [TAB_BAR if side == "h" and w["tabs"] and w["kind"] == "tiled" else 0]
             )
             return ws if len(ws) == count and fits else None
 

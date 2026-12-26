@@ -35,6 +35,9 @@ Usage: laikactl [--socket PATH] COMMAND
   config validate [FILE]       check a file without a running laikawm
   config default               print the built-in configuration
   back-and-forth               go to the previously active workspace
+  tabs join DIR                share a tile with the neighbour
+  tabs detach|ungroup          leave the group; dissolve it
+  tabs next|previous           switch tabs
   focus-output DIR             left, right, up or down
   move-to-output DIR           send the focused window there
   workspace-to-output DIR      send the active workspace there
@@ -83,6 +86,11 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["scratchpad"] => ("scratchpad.toggle", json!({})),
         ["scratchpad", "hide"] => ("window.move_to_scratchpad", json!({})),
         ["focus-layer"] => ("window.focus_other_layer", json!({})),
+        ["tabs", "join", d] => ("tabs.join", json!({ "direction": d })),
+        ["tabs", "detach"] => ("tabs.detach", json!({})),
+        ["tabs", "ungroup"] => ("tabs.ungroup", json!({})),
+        ["tabs", "next"] => ("tabs.next", json!({})),
+        ["tabs", "previous"] => ("tabs.previous", json!({})),
         ["maximize"] => ("window.toggle_maximized", json!({})),
         ["fullscreen"] => ("window.toggle_fullscreen", json!({})),
         ["place", id, target @ ..] => {

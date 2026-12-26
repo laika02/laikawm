@@ -36,6 +36,9 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+Ctrl+direction | Swap with the neighbour |
 | Mod+B / Mod+V | Next window splits side by side / stacked |
 | Mod+R, then directions | Resize mode; Escape or Return leaves |
+| Mod+T, then direction | Share a tile with that neighbour, as tabs |
+| Mod+T, then D / U | Detach the tab / dissolve the group |
+| Mod+N / Mod+P, or click the strip | Next / previous tab |
 | Mod+M / Mod+F | Maximize / fullscreen |
 | Mod+Shift+Space | Toggle floating |
 | Mod+Space | Focus floating or tiled windows |

@@ -30,7 +30,7 @@ starts, the built-in configuration is used.
 | Block | Settings |
 |---|---|
 | `layout` | `gap-inner`, `gap-outer` (0-500), `split-ratio` (0.1-0.9, for new splits) |
-| `appearance` | `background`; `border { width; focused; unfocused; }` |
+| `appearance` | `background`; `border { width; focused; unfocused; }`; `tabs { height; active; inactive; }` |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
 | `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }` |
 
@@ -67,6 +67,8 @@ unbound keys do nothing, and `Mod` may still be held from entering it.
 | `resize` | direction and pixels |
 | `split` | `"horizontal"`, `"vertical"`, `"none"` |
 | `workspace`, `move-to-workspace` | number |
+| `join-tabs` | `"left"`, `"right"`, `"up"`, `"down"` |
+| `detach-tab`, `ungroup-tabs`, `next-tab`, `previous-tab` | |
 | `workspace-back-and-forth` | |
 | `focus-output`, `move-to-output`, `move-workspace-to-output`, `swap-outputs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `float-toggle`, `focus-layer-toggle`, `sticky-toggle` | |

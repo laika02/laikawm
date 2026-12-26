@@ -21,6 +21,9 @@ pub fn base() -> Config {
         border_width: 1,
         border_focused: [1.0; 4],
         border_unfocused: [0.5, 0.5, 0.5, 1.0],
+        tab_bar_height: 0,
+        tab_active: [1.0; 4],
+        tab_inactive: [0.5, 0.5, 0.5, 1.0],
         focus_follows_mouse: false,
         focus_crosses_outputs: true,
         mod_key: ModKey::Super,
@@ -186,6 +189,11 @@ impl Source<'_> {
                 Action::Command(Command::SwapWithOutput { direction: only_direction()? })
             }
             "workspace-back-and-forth" => plain(Command::BackAndForth {})?,
+            "join-tabs" => Action::Command(Command::JoinTabs { direction: only_direction()? }),
+            "detach-tab" => plain(Command::DetachTab {})?,
+            "ungroup-tabs" => plain(Command::Ungroup {})?,
+            "next-tab" => plain(Command::NextTab {})?,
+            "previous-tab" => plain(Command::PreviousTab {})?,
             "resize" => {
                 let args = self.args(node)?;
                 let direction = self.direction(node, args.first().copied())?;
@@ -339,6 +347,16 @@ impl Source<'_> {
                                         "focused" => config.border_focused = self.color(n)?,
                                         "unfocused" => config.border_unfocused = self.color(n)?,
                                         _ => return Err(self.unknown(n, "border")),
+                                    }
+                                }
+                            }
+                            "tabs" => {
+                                for n in self.block(n)? {
+                                    match n.name().value() {
+                                        "height" => config.tab_bar_height = self.int(n, 4, 100)?,
+                                        "active" => config.tab_active = self.color(n)?,
+                                        "inactive" => config.tab_inactive = self.color(n)?,
+                                        _ => return Err(self.unknown(n, "tabs")),
                                     }
                                 }
                             }

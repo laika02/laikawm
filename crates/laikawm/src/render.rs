@@ -124,6 +124,16 @@ impl State {
                     .map(Element::from),
             );
 
+            if mapped.tab_bar > 0 {
+                let rects: Vec<_> = mapped.tab_rects().collect();
+                mapped.tab_buffers.resize_with(rects.len(), Default::default);
+                for (buffer, (tab, r)) in mapped.tab_buffers.iter_mut().zip(rects) {
+                    let color = if tab == *id { style.tab_active } else { style.tab_inactive };
+                    buffer.update(Size::from((r.w, r.h)), color);
+                    tiles.push(solid(buffer, r, 1.0));
+                }
+            }
+
             if mapped.border_width == 0 {
                 continue;
             }

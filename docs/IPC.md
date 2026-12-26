@@ -39,6 +39,9 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `layout.move_edge` | `window_id`, `edge`, `delta` | |
 | `window.close` | `window_id` (optional) | `close [ID]` |
 | `layout.resize` | `direction`, `amount` | `resize DIR PX` |
+| `tabs.join` | `direction` | `tabs join DIR` |
+| `tabs.detach`, `tabs.ungroup` | | `tabs detach`, `tabs ungroup` |
+| `tabs.next`, `tabs.previous` | | `tabs next`, `tabs previous` |
 | `layout.split_next` | `axis`: `horizontal`, `vertical` or null | `split AXIS` |
 | `workspace.select` | `workspace` | `workspace N` |
 | `workspace.back_and_forth` | | `back-and-forth` |
@@ -54,6 +57,9 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 `{"kind":"edge","window_id":2,"side":"up"}`,
 `{"kind":"swap","window_id":2}` and `{"kind":"workspace","side":"left"}`, the last with an optional
 `workspace` number of a visible workspace. Geometry is in global logical pixels.
+
+A window's `tabs` lists the windows sharing its tile, or is null. To show a
+particular tab, focus it.
 
 Output ids are not reused: a screen that is plugged in again has a new id but
 the same `name`. `nested.set_outputs` exists for testing in the nested backend.

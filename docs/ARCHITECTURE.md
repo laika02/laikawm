@@ -63,6 +63,13 @@ again.
 `State::output_elements` lists what one output shows. The nested backend puts
 all outputs in one window; `nested.rs` holds everything specific to it.
 
+## Tabs
+
+A group of tabs is a leaf of the split tree, so swapping, moving and dragging
+keep it whole. Sending away, floating or hiding affects only the active tab.
+The active tab is always the group's most recently focused window. Inactive
+tabs have no placement and count as hidden.
+
 ## Floating, zoom and stacking
 
 `Model::placements` lists visible windows bottom to top; drawing and

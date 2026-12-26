@@ -297,6 +297,8 @@ impl State {
                     "visible": m.visible,
                     "sticky": self.model.is_sticky(*id),
                     "scratchpad": self.model.is_in_scratchpad(*id),
+                    // Windows sharing its tile, itself included.
+                    "tabs": self.model.tabs_of(*id).map(|t| &t.windows),
                     "kind": m.kind,
                     // Target, border included; global logical pixels.
                     "rect": m.rect,

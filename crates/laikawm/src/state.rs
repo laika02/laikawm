@@ -61,6 +61,9 @@ use wm_core::{
 
 use crate::{config::Settings, drag::Drag, ipc::Published, nested::Nested, outputs::Screen};
 
+/// Space between tabs, and between them and the window.
+const TAB_GAP: i32 = 2;
+
 pub struct MappedWindow {
     pub window: Window,
     /// Outer rectangle including the border. Kept while hidden.
@@ -70,6 +73,11 @@ pub struct MappedWindow {
     pub output: OutputId,
     /// Drawn inside `rect`.
     pub border_width: i32,
+    /// The tabs sharing its tile, itself included; empty if there are none.
+    pub tabs: Vec<WindowId>,
+    /// Height of the strip that shows them, inside the border.
+    pub tab_bar: i32,
+    pub tab_buffers: Vec<SolidColorBuffer>,
     /// Edges that stay put if a floating client picks its own size.
     pub anchor: Vec<Direction>,
     pub visible: bool,
@@ -80,7 +88,18 @@ pub struct MappedWindow {
 impl MappedWindow {
     /// Where the window's visible geometry starts, inside the border.
     pub fn content(&self) -> Rect {
-        self.rect.inset(self.border_width)
+        let r = self.rect.inset(self.border_width);
+        Rect { y: r.y + self.tab_bar, h: (r.h - self.tab_bar).max(1), ..r }
+    }
+
+    /// Where each tab is in the strip on top.
+    pub fn tab_rects(&self) -> impl Iterator<Item = (WindowId, Rect)> {
+        let r = self.rect.inset(self.border_width);
+        let (n, h) = (self.tabs.len() as i32, (self.tab_bar - TAB_GAP).max(0));
+        let edge = move |i: i32| r.x + (r.w + TAB_GAP) * i / n;
+        self.tabs.iter().zip(0..).map(move |(id, i)| {
+            (*id, Rect::new(edge(i), r.y, (edge(i + 1) - edge(i) - TAB_GAP).max(1), h))
+        })
     }
 
     /// Where the surface's own origin lies. It differs from `content` when
@@ -286,6 +305,7 @@ impl State {
         self.stack = placements.iter().map(|p| p.window_id).collect();
         self.events_dirty = true;
         let border = self.settings.current.border_width;
+        let tab_bar = self.settings.current.tab_bar_height;
         let focused = self.model.focused();
 
         for (id, mapped) in &mut self.windows {
@@ -294,6 +314,9 @@ impl State {
                 (mapped.rect, mapped.kind) = (place.rect, place.kind);
                 mapped.output = place.output_id;
                 mapped.border_width = border_for(place.kind, border);
+                let tabs = self.model.tabs_of(*id).filter(|_| place.kind == WindowKind::Tiled);
+                mapped.tabs = tabs.map(|t| t.windows.clone()).unwrap_or_default();
+                mapped.tab_bar = if mapped.tabs.is_empty() { 0 } else { tab_bar };
             }
             mapped.visible = place.is_some();
             mapped.window.set_activated(focused == Some(*id));
@@ -436,6 +459,9 @@ impl State {
             kind: WindowKind::Tiled,
             output: self.model.focused_output(),
             border_width: 0,
+            tabs: Vec::new(),
+            tab_bar: 0,
+            tab_buffers: Vec::new(),
             anchor: Vec::new(),
             visible: false,
             border: Default::default(),

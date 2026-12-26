@@ -9,7 +9,7 @@ Like nested_smoke.py, but also needs PyGObject with GTK 3 and wl-clipboard.
 import subprocess
 import time
 
-from harness import BTN_LEFT, BTN_RIGHT, FOCUSED, Gtk, center, main, rect_of, step, wait
+from harness import BTN_LEFT, BTN_RIGHT, FOCUSED, UNFOCUSED, Gtk, center, main, rect_of, step, wait
 
 
 def drag(t, start, end, button=BTN_LEFT, hover=None):
@@ -207,7 +207,48 @@ def gtk(t, b_id):
     step("a client may die in the middle of a drag")
 
 
+def tab_groups(t):
+    """Expects one tile and leaves one."""
+    [a] = t.settled(1)
+    a_id, whole = a["id"], rect_of(a)
+    t.user.press("alt", "enter")
+    b_id = next(w["id"] for w in t.settled(2) if w["id"] != a_id)
+    t.user.press("alt", "t")
+    t.user.press("h")
+    wait("joined", lambda: t.window(b_id)["tabs"] == [a_id, b_id])
+    t.settled(2)
+    assert rect_of(t.window(b_id)) == whole and not t.window(a_id)["visible"]
+    x, y, w, _ = whole
+    left, right = (x + w // 4, y + 5), (x + 3 * w // 4, y + 5)
+    pixels = lambda: (lambda p: (p(*left), p(*right)))(t.screenshot("tabs"))
+    wait("strip", lambda: pixels() == (UNFOCUSED, FOCUSED))
+    step("tiles join into tabs, with a strip that marks the active one")
+
+    t.user.click(*left)
+    assert t.focused() == a_id
+    t.settled(2)
+    wait("strip follows", lambda: pixels() == (FOCUSED, UNFOCUSED))
+    t.user.type("echo ok >tabbed")
+    wait("typing in the tab", (t.work / "tabbed").exists)
+    t.user.press("alt", "n")
+    assert t.focused() == b_id
+    step("clicking the strip and keys switch tabs")
+
+    t.user.press("alt", "t")
+    t.user.press("d")
+    wait("detached", lambda: not t.window(b_id)["tabs"] and t.window(a_id)["visible"])
+    t.settled(2)
+    t.user.press("alt", "t")
+    t.user.press("h")
+    wait("joined again", lambda: t.window(b_id)["tabs"])
+    t.user.press("alt", "q")
+    [a] = t.settled(1)
+    assert a["id"] == a_id and rect_of(a) == whole and a["visible"] and not a["tabs"]
+    step("tabs detach, and closing one shows the other")
+
+
 def scenario(t):
+    tab_groups(t)
     a_id, b_id = tiles(t)
     floating(t, a_id)
     t.user.press("alt", "1")

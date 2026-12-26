@@ -373,6 +373,85 @@ fn method_list_matches_serde_names() {
     assert!(serde_json::from_value::<Command>(empty).is_ok());
 }
 
+fn join(m: &mut Model, direction: Direction) {
+    assert_eq!(m.apply(&Command::JoinTabs { direction }), Ok(Outcome::Changed));
+}
+
+fn tabs(m: &Model, id: WindowId) -> Vec<WindowId> {
+    m.tabs_of(id).map(|t| t.windows.clone()).unwrap_or_default()
+}
+
+#[test]
+fn tabs_share_a_tile() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    join(&mut m, Direction::Up);
+    assert_eq!(tabs(&m, b), [b, c]);
+    let right = Rect { x: 500, w: 500, ..AREA };
+    assert_eq!(rect(&m, c), right);
+    assert_eq!(m.placement(b), None, "only the active tab is visible");
+
+    m.apply(&Command::NextTab {}).unwrap();
+    assert_eq!((m.focused(), rect(&m, b)), (Some(b), right));
+    m.apply(&Command::PreviousTab {}).unwrap();
+    assert_eq!(m.focused(), Some(c));
+    focus(&mut m, b);
+    assert_eq!(rect(&m, b), right);
+
+    // Whatever happens to the tile happens to the group.
+    m.apply(&Command::Swap { direction: Direction::Left }).unwrap();
+    assert_eq!((tabs(&m, b), rect(&m, b).x, rect(&m, a).x), (vec![b, c], 0, 500));
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
+    assert_eq!((tabs(&m, b), rect(&m, b).x), (vec![b, c], 500));
+    m.add_window();
+    assert_eq!(tabs(&m, b), [b, c], "new windows do not join by themselves");
+}
+
+#[test]
+fn leaving_a_group() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    join(&mut m, Direction::Up);
+    join(&mut m, Direction::Left);
+    assert_eq!((tabs(&m, a), rect(&m, c)), (vec![a, b, c], AREA));
+    focus(&mut m, a);
+    focus(&mut m, c);
+    m.remove_window(c);
+    assert_eq!((m.focused(), tabs(&m, a)), (Some(a), vec![a, b]), "the tab used before");
+
+    m.apply(&Command::DetachTab {}).unwrap();
+    assert_eq!((tabs(&m, a), m.focused()), (vec![], Some(a)));
+    assert_eq!((rect(&m, b).x, rect(&m, a).x), (0, 500));
+
+    join(&mut m, Direction::Left);
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    assert_eq!((rect(&m, b), m.focused()), (AREA, Some(a)));
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    let d = m.add_window();
+    join(&mut m, Direction::Up);
+    join(&mut m, Direction::Left);
+    m.apply(&Command::Ungroup {}).unwrap();
+    assert_eq!((m.placements().len(), m.focused()), (3, Some(d)));
+}
+
+#[test]
+fn a_group_is_dragged_as_a_whole() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    join(&mut m, Direction::Up);
+    let swap = DropTarget::Swap { window_id: b };
+    let refused = m.apply(&Command::Place { window_id: c, target: swap });
+    assert_eq!(refused, Err(CommandError::InvalidTarget), "not onto itself");
+    place(&mut m, c, DropTarget::Edge { window_id: a, side: Direction::Left });
+    assert_eq!((tabs(&m, c), rect(&m, c).x), (vec![b, c], 0));
+    m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(2) }).unwrap();
+    let target = m.drop_target(c, 500.0, 300.0).unwrap();
+    place(&mut m, c, target);
+    assert_eq!((m.workspace_of(b), rect(&m, c)), (Some(WorkspaceId(2)), AREA));
+    m.apply(&Command::MoveToWorkspace { workspace: WorkspaceId(1) }).unwrap();
+    assert_eq!((m.focused(), tabs(&m, b)), (Some(b), vec![]), "but sent away alone");
+}
+
 const RIGHT: Rect = Rect { x: 1000, y: 0, w: 800, h: 600 };
 
 fn select(m: &mut Model, n: u32) {
@@ -572,6 +651,10 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Command::ToggleMaximized {}),
         Just(Command::ToggleFullscreen {}),
         Just(Command::ToggleSticky {}),
+        Just(Command::DetachTab {}),
+        Just(Command::Ungroup {}),
+        Just(Command::NextTab {}),
+        Just(Command::PreviousTab {}),
         Just(Command::MoveToScratchpad {}),
         Just(Command::ToggleScratchpad {}),
         Just(Command::ToggleScratchpad {}),
@@ -580,6 +663,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => simple,
         1 => id().prop_map(|window_id| Command::Focus { window_id }),
         1 => direction().prop_map(|direction| Command::FocusDirection { direction }),
+        2 => direction().prop_map(|direction| Command::JoinTabs { direction }),
         1 => direction().prop_map(|direction| Command::Swap { direction }),
         1 => direction().prop_map(|direction| Command::Move { direction }),
         2 => (direction(), 1i32..400)
@@ -700,6 +784,21 @@ proptest! {
             }
 
             let placements = m.placements();
+            for (w, _, tree, _) in m.workspaces() {
+                for tabs in tree.windows().into_iter().filter_map(|w| tree.tabs_of(w)) {
+                    prop_assert!(tabs.windows.len() > 1 && tabs.windows.contains(&tabs.active));
+                }
+                if visible.contains(&w) {
+                    let tiles = tree.windows().into_iter()
+                        .filter(|w| tree.tabs_of(*w).is_none_or(|t| t.active == *w));
+                    let on = m.outputs().find(|o| o.workspace == w).unwrap();
+                    let shown = |k: WindowKind| k == WindowKind::Maximized || k == WindowKind::Fullscreen;
+                    let zoomed = placements.iter().any(|p| p.output_id == on.id && shown(p.kind));
+                    for tile in tiles.filter(|_| !zoomed) {
+                        prop_assert!(placements.iter().any(|p| p.window_id == tile));
+                    }
+                }
+            }
             for id in open.iter().filter(|id| m.is_sticky(**id)) {
                 let ws = m.workspace_of(*id);
                 prop_assert!(ws.is_some_and(|w| visible.is_empty() || visible.contains(&w)));

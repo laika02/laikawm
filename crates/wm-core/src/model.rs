@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Axis, Direction, LayoutParams, MIN_TILE, Rect, ResizeOutcome, Tree};
+use crate::{Axis, Direction, LayoutParams, MIN_TILE, Rect, ResizeOutcome, Tabs, Tree, tree::Node};
 
 /// Pixels a floating window moves per directional move command.
 const FLOAT_STEP: i32 = 40;
@@ -90,6 +90,20 @@ pub enum Command {
     ToggleMaximized {},
     #[serde(rename = "window.toggle_fullscreen")]
     ToggleFullscreen {},
+    /// Puts the focused tile and its neighbour that way into one group.
+    #[serde(rename = "tabs.join")]
+    JoinTabs { direction: Direction },
+    /// Gives the focused tab a tile of its own, beside its group.
+    #[serde(rename = "tabs.detach")]
+    DetachTab {},
+    /// Gives every tab of the focused group a tile of its own.
+    #[serde(rename = "tabs.ungroup")]
+    Ungroup {},
+    /// Shows the next tab, after the last one the first.
+    #[serde(rename = "tabs.next")]
+    NextTab {},
+    #[serde(rename = "tabs.previous")]
+    PreviousTab {},
     /// Tiled: moves a divider; see [`Tree::resize`].
     /// Floating: moves the right or bottom edge.
     #[serde(rename = "layout.resize")]
@@ -137,6 +151,11 @@ impl Command {
         "window.move_floating",
         "window.toggle_maximized",
         "window.toggle_fullscreen",
+        "tabs.join",
+        "tabs.detach",
+        "tabs.ungroup",
+        "tabs.next",
+        "tabs.previous",
         "layout.resize",
         "layout.move_edge",
         "layout.split_next",
@@ -204,6 +223,7 @@ struct Workspace {
     /// Bottom to top.
     floating: Vec<(WindowId, Rect)>,
     /// Most recently focused last. Holds exactly the workspace's windows.
+    /// In a group of tabs, the latest is the active one.
     history: Vec<WindowId>,
     next_split: Option<Axis>,
     zoom: Option<(WindowId, Zoom)>,
@@ -245,6 +265,7 @@ impl Workspace {
     /// Focuses a window: raises it if floating, and leaves any zoom that
     /// would hide it.
     fn touch(&mut self, id: WindowId) {
+        self.tree.activate(id);
         self.history.retain(|w| *w != id);
         self.history.push(id);
         if let Some(i) = self.floating.iter().position(|(w, _)| *w == id) {
@@ -264,13 +285,42 @@ impl Workspace {
     /// Takes a window out, returning its floating geometry if it had one.
     fn remove(&mut self, id: WindowId) -> Option<Rect> {
         let float = self.float(id);
-        self.tree.remove(id);
+        let had_focus = self.focused() == Some(id);
+        let next = self.untile(id);
         self.floating.retain(|(w, _)| *w != id);
         self.history.retain(|w| *w != id);
+        // Closing a tab leads to the next one, not to another tile.
+        if let Some(next) = next.filter(|_| had_focus) {
+            self.history.retain(|w| *w != next);
+            self.history.push(next);
+        }
         if self.zoom.is_some_and(|(w, _)| w == id) {
             self.zoom = None;
         }
         float
+    }
+
+    /// Takes a window out of the tree. If it was in a group, returns the tab
+    /// that is visible now: the one used last.
+    fn untile(&mut self, id: WindowId) -> Option<WindowId> {
+        let group = self.tree.tabs_of(id).map(|t| t.windows.clone()).unwrap_or_default();
+        self.tree.remove(id);
+        let next = self.history.iter().rev().find(|w| **w != id && group.contains(w)).copied();
+        if let Some(next) = next {
+            self.tree.activate(next);
+        }
+        next
+    }
+
+    /// Takes out a window along with any tabs in the same tile.
+    fn take_tile(&mut self, id: WindowId) -> Option<Node> {
+        let tile = self.tree.take(id)?;
+        let members = tile.windows();
+        self.history.retain(|w| !members.contains(w));
+        if self.zoom.is_some_and(|(w, _)| members.contains(&w)) {
+            self.zoom = None;
+        }
+        Some(tile)
     }
 }
 
@@ -814,7 +864,8 @@ impl Model {
         };
         let ws = self.workspace_mut(workspace);
         let current = ws.zoom.filter(|(w, _)| *w == id).map(|(_, z)| z);
-        if current == zoom {
+        let behind = ws.tree.tabs_of(id).is_some_and(|t| t.active != id);
+        if current == zoom || behind {
             return false;
         }
         ws.zoom = zoom.map(|z| (id, z));
@@ -834,7 +885,8 @@ impl Model {
         if hidden || ws.zoom.is_some() || !area.contains(x, y) {
             return None;
         }
-        let others = ws.tree.windows().iter().any(|w| *w != dragged);
+        let others =
+            ws.tree.windows().iter().any(|w| !ws.tree.same_tile(dragged, *w) && *w != dragged);
         if !others {
             // Nothing to aim at; useful only when coming from elsewhere.
             return (!ws.tree.contains(dragged))
@@ -859,7 +911,7 @@ impl Model {
 
         let (window_id, r) =
             ws.tree.layout(area, &self.params).into_iter().find(|(_, r)| r.contains(x, y))?;
-        if window_id == dragged {
+        if ws.tree.same_tile(dragged, window_id) {
             return None;
         }
         // Position within the tile, from -1 to 1 on both axes.
@@ -916,6 +968,15 @@ impl Model {
             Command::MoveFloating { window_id, x, y } => self.move_floating(window_id, x, y)?,
             Command::ToggleMaximized {} => self.toggle_zoom(Zoom::Maximized),
             Command::ToggleFullscreen {} => self.toggle_zoom(Zoom::Fullscreen),
+            Command::JoinTabs { direction } => self.with_neighbor(direction, |ws, id, other, _| {
+                let joined = ws.tree.join(id, other);
+                ws.touch(id);
+                joined
+            }),
+            Command::DetachTab {} => self.detach_tab(),
+            Command::Ungroup {} => self.ungroup(),
+            Command::NextTab {} => self.cycle_tabs(1),
+            Command::PreviousTab {} => self.cycle_tabs(-1),
             Command::Resize { direction, amount } => self.resize_focused(direction, amount)?,
             Command::MoveEdge { window_id, edge, delta } => {
                 self.move_edge(window_id, edge, delta)?
@@ -1056,9 +1117,55 @@ impl Model {
             return std::mem::replace(rect, moved) != moved;
         }
         self.with_neighbor(direction, |ws, id, other, ratio| {
-            ws.tree.remove(id);
-            ws.tree.insert_beside(id, other, direction, ratio)
+            // A group moves as a whole.
+            match ws.tree.take(id) {
+                Some(tile) => ws.tree.insert_tile_beside(tile, other, direction, ratio),
+                None => false,
+            }
         })
+    }
+
+    /// The other windows in a window's group.
+    pub fn tabs_of(&self, id: WindowId) -> Option<&Tabs> {
+        self.workspaces.get(&self.workspace_of(id)?)?.tree.tabs_of(id)
+    }
+
+    fn cycle_tabs(&mut self, step: i64) -> bool {
+        let ws = self.current_mut();
+        let Some(id) = ws.focused() else { return false };
+        let Some(tabs) = ws.tree.tabs_of(id) else { return false };
+        let i = tabs.windows.iter().position(|w| *w == id).unwrap_or(0) as i64;
+        let next = tabs.windows[(i + step).rem_euclid(tabs.windows.len() as i64) as usize];
+        ws.touch(next);
+        true
+    }
+
+    fn detach_tab(&mut self) -> bool {
+        let (area, params) = (self.area(), self.params);
+        let ws = self.current_mut();
+        let Some(id) = ws.focused().filter(|id| ws.tree.tabs_of(*id).is_some()) else {
+            return false;
+        };
+        let group = ws.untile(id);
+        ws.tree.insert(id, group, None, area, &params);
+        ws.touch(id);
+        ws.zoom = None;
+        true
+    }
+
+    fn ungroup(&mut self) -> bool {
+        let (area, params) = (self.area(), self.params);
+        let ws = self.current_mut();
+        let Some(tabs) = ws.focused().and_then(|id| ws.tree.tabs_of(id)).cloned() else {
+            return false;
+        };
+        // Like opening the windows one after another, in tab order.
+        for pair in tabs.windows.windows(2) {
+            ws.tree.remove(pair[1]);
+            ws.tree.insert(pair[1], Some(pair[0]), None, area, &params);
+        }
+        ws.zoom = None;
+        true
     }
 
     fn focus(&mut self, id: WindowId) -> Result<bool, CommandError> {
@@ -1103,7 +1210,9 @@ impl Model {
         let tree = &self.workspaces.get(&on).ok_or(CommandError::InvalidTarget)?.tree;
         match target {
             DropTarget::Edge { window_id, .. } | DropTarget::Swap { window_id }
-                if window_id == id || !tree.contains(window_id) =>
+                if window_id == id
+                    || tree.same_tile(id, window_id)
+                    || !tree.contains(window_id) =>
             {
                 return Err(CommandError::InvalidTarget);
             }
@@ -1121,7 +1230,14 @@ impl Model {
             return Ok(true);
         }
 
-        let float = self.workspaces.get_mut(&source).and_then(|ws| ws.remove(id));
+        let source = self.workspace_mut(source);
+        // Tabs in the same tile come along, in their order of use.
+        let group = source.tree.tabs_of(id).map(|t| t.windows.clone()).unwrap_or_default();
+        let used = source.history.iter().filter(|w| group.contains(w)).copied().collect::<Vec<_>>();
+        let (tile, float) = match source.take_tile(id) {
+            Some(tile) => (tile, None),
+            None => (Node::Window(id), source.remove(id)),
+        };
         if let Some(rect) = float {
             self.remembered.insert(id, rect);
         }
@@ -1130,11 +1246,12 @@ impl Model {
         let ws = self.workspace_mut(on);
         match target {
             DropTarget::Edge { window_id, side } => {
-                ws.tree.insert_beside(id, window_id, side, ratio)
+                ws.tree.insert_tile_beside(tile, window_id, side, ratio);
             }
-            DropTarget::Workspace { side, .. } => ws.tree.insert_at_root(id, side, ratio),
+            DropTarget::Workspace { side, .. } => ws.tree.insert_tile_at_root(tile, side, ratio),
             DropTarget::Swap { .. } => unreachable!("handled above"),
-        };
+        }
+        ws.history.extend(used);
         ws.touch(id);
         let output = ws.output;
         self.focused_output = output;
@@ -1159,7 +1276,7 @@ impl Model {
         } else {
             let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
             let rect = remembered.unwrap_or_else(|| default_float(tile));
-            ws.tree.remove(id);
+            ws.untile(id);
             ws.floating.push((id, bring(rect, area)));
         }
         true

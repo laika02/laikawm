@@ -27,13 +27,22 @@ impl Default for LayoutParams {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Node {
+pub(crate) enum Node {
     Window(WindowId),
+    Tabs(Tabs),
     Split(Box<Split>),
 }
 
+/// Several windows sharing one tile, of which one is visible.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-struct Split {
+pub struct Tabs {
+    /// At least two, in tab order.
+    pub windows: Vec<WindowId>,
+    pub active: WindowId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Split {
     axis: Axis,
     ratio: f64,
     first: Node,
@@ -83,6 +92,7 @@ impl Node {
     fn contains(&self, id: WindowId) -> bool {
         match self {
             Node::Window(w) => *w == id,
+            Node::Tabs(t) => t.windows.contains(&id),
             Node::Split(s) => s.first.contains(id) || s.second.contains(id),
         }
     }
@@ -90,6 +100,7 @@ impl Node {
     fn collect(&self, out: &mut Vec<WindowId>) {
         match self {
             Node::Window(w) => out.push(*w),
+            Node::Tabs(t) => out.extend(&t.windows),
             Node::Split(s) => {
                 s.first.collect(out);
                 s.second.collect(out);
@@ -100,6 +111,7 @@ impl Node {
     fn layout(&self, area: Rect, gap: i32, out: &mut Vec<(WindowId, Rect)>) {
         match self {
             Node::Window(w) => out.push((*w, area)),
+            Node::Tabs(t) => out.push((t.active, area)),
             Node::Split(s) => {
                 let (a, b) = s.divide(area, gap);
                 s.first.layout(a, gap, out);
@@ -108,29 +120,42 @@ impl Node {
         }
     }
 
+    /// The tile holding a window: alone, or as one of several tabs.
+    fn find(&self, id: WindowId) -> Option<&Node> {
+        match self {
+            Node::Split(s) => s.first.find(id).or_else(|| s.second.find(id)),
+            tile => tile.contains(id).then_some(tile),
+        }
+    }
+
     fn find_mut(&mut self, id: WindowId) -> Option<&mut Node> {
         match self {
-            Node::Window(w) if *w == id => Some(self),
-            Node::Window(_) => None,
             Node::Split(s) => match s.first.find_mut(id) {
                 Some(node) => Some(node),
                 None => s.second.find_mut(id),
             },
+            tile => tile.contains(id).then_some(tile),
         }
     }
 
+    pub(crate) fn windows(&self) -> Vec<WindowId> {
+        let mut out = Vec::new();
+        self.collect(&mut out);
+        out
+    }
+
     /// Replaces `self` with a split of `self` and `new`.
-    fn split_with(&mut self, new: WindowId, side: Direction, ratio: f64) {
-        let old = std::mem::replace(self, Node::Window(new));
-        let new = Node::Window(new);
+    fn split_with(&mut self, new: Node, side: Direction, ratio: f64) {
+        let old = std::mem::replace(self, Node::Window(WindowId(0)));
         let (first, second) = if side.is_forward() { (old, new) } else { (new, old) };
         *self = Node::Split(Box::new(Split { axis: side.axis(), ratio, first, second }));
     }
 
-    /// Returns the tree without `id`; the sibling takes its parent's place.
+    /// Returns the tree without the tile holding `id`; the sibling takes its
+    /// parent's place.
     fn without(self, id: WindowId) -> Option<Node> {
         match self {
-            Node::Window(w) => (w != id).then_some(Node::Window(w)),
+            Node::Window(_) | Node::Tabs(_) => (!self.contains(id)).then_some(self),
             Node::Split(mut s) => match (s.first.without(id), s.second.without(id)) {
                 (Some(first), Some(second)) => {
                     s.first = first;
@@ -146,7 +171,7 @@ impl Node {
     /// given that nested ratios stay fixed.
     fn min_length(&self, axis: Axis, gap: i32) -> i32 {
         match self {
-            Node::Window(_) => MIN_TILE,
+            Node::Window(_) | Node::Tabs(_) => MIN_TILE,
             Node::Split(s) => {
                 let a = s.first.min_length(axis, gap);
                 let b = s.second.min_length(axis, gap);
@@ -216,16 +241,13 @@ impl Tree {
         self.root.as_ref().is_some_and(|r| r.contains(id))
     }
 
-    /// Windows in tree order (left/top first).
+    /// All windows in tree order (left/top first), hidden tabs included.
     pub fn windows(&self) -> Vec<WindowId> {
-        let mut out = Vec::new();
-        if let Some(root) = &self.root {
-            root.collect(&mut out);
-        }
-        out
+        self.root.as_ref().map(Node::windows).unwrap_or_default()
     }
 
-    /// Tile rectangles for a workspace occupying `area`.
+    /// Tile rectangles for a workspace occupying `area`. A group of tabs is
+    /// represented by its active one.
     pub fn layout(&self, area: Rect, params: &LayoutParams) -> Vec<(WindowId, Rect)> {
         let mut out = Vec::new();
         if let Some(root) = &self.root {
@@ -235,7 +257,8 @@ impl Tree {
     }
 
     pub fn rect_of(&self, id: WindowId, area: Rect, params: &LayoutParams) -> Option<Rect> {
-        self.layout(area, params).into_iter().find(|(w, _)| *w == id).map(|(_, r)| r)
+        let shown = self.tabs_of(id).map_or(id, |t| t.active);
+        self.layout(area, params).into_iter().find(|(w, _)| *w == shown).map(|(_, r)| r)
     }
 
     /// Dwindle insertion: splits `target` along its longer edge, placing the
@@ -273,57 +296,125 @@ impl Tree {
         side: Direction,
         ratio: f64,
     ) -> bool {
-        if self.contains(new) {
-            return false;
+        !self.contains(new) && self.insert_tile_beside(Node::Window(new), target, side, ratio)
+    }
+
+    /// Like [`Tree::insert_beside`], for a tile from [`Tree::take`].
+    pub(crate) fn insert_tile_beside(
+        &mut self,
+        tile: Node,
+        target: WindowId,
+        side: Direction,
+        ratio: f64,
+    ) -> bool {
+        let node = self.root.as_mut().and_then(|r| r.find_mut(target));
+        let found = node.is_some();
+        if let Some(node) = node {
+            node.split_with(tile, side, ratio);
         }
-        match self.root.as_mut().and_then(|r| r.find_mut(target)) {
-            Some(node) => {
-                node.split_with(new, side, ratio);
-                true
-            }
-            None => false,
-        }
+        found
     }
 
     /// Forces `new` against one edge of the whole workspace.
     pub fn insert_at_root(&mut self, new: WindowId, side: Direction, ratio: f64) -> bool {
-        if self.contains(new) {
-            return false;
+        let absent = !self.contains(new);
+        if absent {
+            self.insert_tile_at_root(Node::Window(new), side, ratio);
         }
+        absent
+    }
+
+    /// Like [`Tree::insert_at_root`], for a tile from [`Tree::take`].
+    pub(crate) fn insert_tile_at_root(&mut self, tile: Node, side: Direction, ratio: f64) {
         match &mut self.root {
-            Some(root) => root.split_with(new, side, ratio),
-            None => self.root = Some(Node::Window(new)),
+            Some(root) => root.split_with(tile, side, ratio),
+            None => self.root = Some(tile),
+        }
+    }
+
+    /// Removes one window. If it was the active tab, the one next to it
+    /// becomes active.
+    pub fn remove(&mut self, id: WindowId) -> bool {
+        let Some(tile) = self.root.as_mut().and_then(|r| r.find_mut(id)) else {
+            return false;
+        };
+        if let Node::Tabs(tabs) = tile {
+            let i = tabs.windows.iter().position(|w| *w == id).unwrap_or(0);
+            tabs.windows.remove(i);
+            let next = tabs.windows[i.min(tabs.windows.len() - 1)];
+            if tabs.windows.len() == 1 {
+                *tile = Node::Window(next);
+            } else if tabs.active == id {
+                tabs.active = next;
+            }
+        } else {
+            self.take(id);
         }
         true
     }
 
-    pub fn remove(&mut self, id: WindowId) -> bool {
-        let present = self.contains(id);
-        if present {
-            self.root = self.root.take().and_then(|r| r.without(id));
-        }
-        present
+    /// Removes and returns the whole tile holding a window.
+    pub(crate) fn take(&mut self, id: WindowId) -> Option<Node> {
+        let tile = self.root.as_ref()?.find(id)?.clone();
+        self.root = self.root.take().and_then(|r| r.without(id));
+        Some(tile)
     }
 
-    /// Exchanges two windows' positions; structure and ratios are untouched.
-    pub fn swap(&mut self, a: WindowId, b: WindowId) -> bool {
-        if a == b || !self.contains(a) || !self.contains(b) {
+    /// The group of tabs a window is in, if it does not have its own tile.
+    pub fn tabs_of(&self, id: WindowId) -> Option<&Tabs> {
+        match self.root.as_ref()?.find(id)? {
+            Node::Tabs(tabs) => Some(tabs),
+            _ => None,
+        }
+    }
+
+    pub fn same_tile(&self, a: WindowId, b: WindowId) -> bool {
+        self.root.as_ref().and_then(|r| r.find(a)).is_some_and(|tile| tile.contains(b))
+    }
+
+    /// Makes a window the visible one of its group.
+    pub(crate) fn activate(&mut self, id: WindowId) {
+        if let Some(Node::Tabs(tabs)) = self.root.as_mut().and_then(|r| r.find_mut(id)) {
+            tabs.active = id;
+        }
+    }
+
+    /// Turns the tiles holding `id` and `other` into one group in the place
+    /// of `other`, showing `id`.
+    pub(crate) fn join(&mut self, id: WindowId, other: WindowId) -> bool {
+        if !self.contains(other) || self.same_tile(id, other) {
             return false;
         }
-        fn walk(node: &mut Node, a: WindowId, b: WindowId) {
-            match node {
-                Node::Window(w) if *w == a => *w = b,
-                Node::Window(w) if *w == b => *w = a,
-                Node::Window(_) => {}
-                Node::Split(s) => {
-                    walk(&mut s.first, a, b);
-                    walk(&mut s.second, a, b);
-                }
+        let Some(joining) = self.take(id) else { return false };
+        if let Some(tile) = self.root.as_mut().and_then(|r| r.find_mut(other)) {
+            let mut windows = tile.windows();
+            windows.extend(joining.windows());
+            *tile = Node::Tabs(Tabs { windows, active: id });
+        }
+        true
+    }
+
+    /// Exchanges the tiles holding two windows; structure and ratios are
+    /// untouched.
+    pub fn swap(&mut self, a: WindowId, b: WindowId) -> bool {
+        let Some(root) = &mut self.root else { return false };
+        let (Some(tile_a), Some(tile_b)) = (root.find(a).cloned(), root.find(b).cloned()) else {
+            return false;
+        };
+        if tile_a == tile_b {
+            return false;
+        }
+        fn walk(node: &mut Node, a: &Node, b: &Node) {
+            if let Node::Split(s) = node {
+                walk(&mut s.first, a, b);
+                walk(&mut s.second, a, b);
+            } else if node == a {
+                *node = b.clone();
+            } else if node == b {
+                *node = a.clone();
             }
         }
-        if let Some(root) = &mut self.root {
-            walk(root, a, b);
-        }
+        walk(root, &tile_a, &tile_b);
         true
     }
 
@@ -337,7 +428,7 @@ impl Tree {
         params: &LayoutParams,
     ) -> Option<WindowId> {
         let tiles = self.layout(area, params);
-        let (_, origin) = *tiles.iter().find(|(w, _)| *w == from)?;
+        let origin = self.rect_of(from, area, params)?;
         let across = match dir.axis() {
             Axis::Horizontal => Axis::Vertical,
             Axis::Vertical => Axis::Horizontal,
@@ -346,7 +437,7 @@ impl Tree {
         let (lo, hi) = origin.span(across);
         tiles
             .iter()
-            .filter(|(w, _)| *w != from)
+            .filter(|(w, _)| !self.same_tile(from, *w))
             .filter_map(|(w, r)| {
                 let (s, e) = r.span(dir.axis());
                 let distance = if dir.is_forward() { s - end } else { start - e };
