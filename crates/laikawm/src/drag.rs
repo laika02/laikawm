@@ -21,6 +21,8 @@ type Position = Point<f64, Logical>;
 enum Kind {
     Tile {
         target: Option<DropTarget>,
+        /// The revision of the model the preview for `target` is from.
+        previewed: Option<u64>,
     },
     Float {
         origin: (i32, i32),
@@ -65,7 +67,7 @@ impl State {
         let kind = match place.kind {
             WindowKind::Floating => Kind::Float { origin: (place.rect.x, place.rect.y) },
             // Dragging a title bar must not rearrange tiles by accident.
-            WindowKind::Tiled if !client_initiated => Kind::Tile { target: None },
+            WindowKind::Tiled if !client_initiated => Kind::Tile { target: None, previewed: None },
             _ => return,
         };
         self.start(window, button, client_initiated, kind, CursorIcon::Grabbing);
@@ -137,11 +139,17 @@ impl State {
         let window_id = drag.window;
         let delta = at - drag.start;
         let commands: Vec<Command> = match &mut drag.kind {
-            Kind::Tile { target } => {
+            Kind::Tile { target, previewed } => {
+                let before = *target;
                 // Once past the threshold there is no going back to "click".
                 if target.is_some() || delta.x.hypot(delta.y) >= THRESHOLD {
                     *target = self.model.drop_target(window_id, at.x, at.y);
                 }
+                let revision = Some(self.model.revision());
+                if *target == before && *previewed == revision {
+                    return;
+                }
+                *previewed = revision;
                 let preview = target.and_then(|t| self.model.preview(window_id, t));
                 if self.drop_preview != preview {
                     self.drop_preview = preview;
@@ -183,7 +191,7 @@ impl State {
     /// Ends the drag, committing a tile drop if there is a target.
     pub fn finish_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
-        if let Kind::Tile { target: Some(target) } = drag.kind {
+        if let Kind::Tile { target: Some(target), .. } = drag.kind {
             let command = Command::Place { window_id: drag.window, target };
             if let Err(e) = self.apply(&command) {
                 tracing::debug!("drop: {e}");
