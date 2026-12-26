@@ -52,7 +52,11 @@ fn hardware_settings() {
             output "eDP-1" { scale 2; position 1920 0; mode "3840x2400@60.004"; rotation 90; }
             output "DP-1" { enabled #false; }
             input { touchpad { disable-while-typing #false; accel-speed -0.5; }; }
-            gestures { swipe-left fingers=3 { workspace-next; }; }
+            gestures {
+                swipe-left fingers=3 { workspace-next; }
+                swipe-down fingers=3 follow=#true { exec "menu"; }
+                swipe-up fingers=3 follow=#false { exec "menu"; }
+            }
             lid-close { exec-sh "swaylock -f"; }
             binds { XF86AudioMute when-locked=#true { power-outputs "off"; }; }
             environment { A "b c"; }
@@ -69,6 +73,9 @@ fn hardware_settings() {
     assert_eq!(config.touchpad.tap, None, "blocks replace the default ones");
     let swipe = &config.triggers[&Trigger::Swipe(3, wm_core::Direction::Left)];
     assert_eq!(swipe.actions, [Action::Command(Command::NextWorkspace {})]);
+    let follows = |way| config.triggers[&Trigger::Swipe(3, way)].follow;
+    use wm_core::Direction::*;
+    assert_eq!([Left, Down, Up].map(follows), [false, true, false]);
     assert!(!swipe.when_locked && config.triggers[&Trigger::LidClose].when_locked);
     let mute = &config.binds[&Key::parse("XF86AudioMute").unwrap()];
     assert!(mute.when_locked && mute.actions == [Action::PowerOutputs(false)]);
@@ -94,6 +101,9 @@ fn errors_name_the_place() {
         ("window-rule { floating #true; }", 1, 1, "at least one"),
         ("output \"a\" { mode \"1920\"; }", 1, 14, "modes look like"),
         ("gestures { swipe-up fingers=2 { quit; }; }", 1, 12, "fingers=3"),
+        ("gestures { swipe-up fingers=3 follow=1 { quit; }; }", 1, 12, "follow=#true"),
+        ("gestures { swipe-up follow=#true { quit; }; }", 1, 12, "fingers=3"),
+        ("gestures { swipe-left fingers=3 follow=#true { quit; }; }", 1, 12, "only swipe-up"),
         ("input { mouse { tap #true; }; }", 1, 17, "unknown setting"),
         ("appearance { background \"red\"; }", 1, 14, "colors look like"),
         ("include \"absent.kdl\"", 1, 1, "cannot include"),

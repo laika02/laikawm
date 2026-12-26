@@ -58,7 +58,7 @@ file with a mistake leaves the old colors; `laikactl config validate` finds it.
 | `output "NAME"` | `mode "1920x1080@60"`, `scale`, `position X Y`, `rotation` (0, 90, 180, 270), `vrr`, `enabled`. The name is the connector or `"make model serial"` |
 | `cursor` | `theme`, `size` |
 | `environment` | `NAME "value"`, for programs laikawm starts |
-| `gestures` | `swipe-left fingers=3 { ... }`, also `-right`, `-up`, `-down` |
+| `gestures` | `swipe-left fingers=3 { ... }`, also `-right`, `-up`, `-down`; the last two take `follow=#true` |
 
 `output`, `touchpad`, `mouse` and swipes have no effect when nested.
 
@@ -133,6 +133,22 @@ third of the way, or with a flick, switches; otherwise it slides back. The
 next workspace always comes from the right and the previous one from the left:
 bind `workspace-next` to `swipe-left` for a picture that goes with the fingers,
 or to `swipe-right` for one that goes against them. All other swipes act once, at the end.
+
+With `follow=#true`, a swipe up or down also reports how far it is while the
+fingers move, for a program that listens to do something with, such as a menu
+that comes along:
+
+```kdl
+gestures {
+    swipe-down fingers=3 follow=#true { exec "qs" "ipc" "call" "launcher" "swipe"; }
+}
+```
+
+laikawm itself shows nothing. The action still runs at the end, and by the same
+measure as for workspaces: after a third of the way, or with a flick. Without
+`follow`, 50 units of the touchpad are enough. A swipe that turns around past
+its start becomes one the other way, if that is followed too. What is reported
+is in [IPC.md](IPC.md).
 
 ## Night light
 

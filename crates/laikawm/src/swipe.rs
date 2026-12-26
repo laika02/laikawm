@@ -1,10 +1,18 @@
 //! Touchpad swipes. Those bound to a change of workspace move it in along
-//! with the fingers; all others act once, at the end.
+//! with the fingers; all others act once, at the end. Vertical ones can report
+//! how far they are, for other programs to show.
 
 use std::time::{Duration, Instant};
 
-use smithay::utils::{Logical, Point};
-use wm_config::{Action, Trigger};
+use serde_json::{Value, json};
+use smithay::{
+    reexports::calloop::{
+        RegistrationToken,
+        timer::{TimeoutAction, Timer},
+    },
+    utils::{Logical, Point},
+};
+use wm_config::{Action, Bind, Trigger};
 use wm_core::{Command, Direction, OutputId, Rect, WindowId};
 
 use crate::state::State;
@@ -29,9 +37,32 @@ pub struct Swipe {
     travelled: Point<f64, Logical>,
     /// How far they had gone sideways when they took hold of the workspaces.
     hold: f64,
-    /// Horizontal, in units per millisecond.
-    speed: f64,
+    /// In units per millisecond.
+    speed: Point<f64, Logical>,
     last: Instant,
+    follow: Option<Follow>,
+}
+
+/// What subscribers are told of a swipe, if a binding for as many fingers asks.
+struct Follow {
+    /// Once it goes up or down, and that way is to be followed.
+    direction: Option<Direction>,
+    /// From 0 to 1.
+    progress: f64,
+    /// Reports once per frame while there is something new.
+    timer: Option<RegistrationToken>,
+    unsent: bool,
+}
+
+impl Swipe {
+    fn speed(&self) -> Point<f64, Logical> {
+        if self.last.elapsed() > REST { Point::default() } else { self.speed }
+    }
+
+    fn event(&self, follow: &Follow, phase: &str) -> Value {
+        json!({ "event": "swipe", "phase": phase, "fingers": self.fingers,
+            "direction": follow.direction, "progress": follow.progress })
+    }
 }
 
 /// A workspace on its way in under the fingers. The model does not know of
@@ -64,8 +95,17 @@ fn is_meant(done: f64, speed: f64) -> bool {
 impl State {
     pub fn swipe_begin(&mut self, fingers: u32) {
         let last = Instant::now();
-        self.swipe =
-            Some(Swipe { fingers, travelled: Point::default(), hold: 0.0, speed: 0.0, last });
+        let (travelled, speed) = (Point::default(), Point::default());
+        let mut swipe = Swipe { fingers, travelled, hold: 0.0, speed, last, follow: None };
+        let asks = |(t, b): (&Trigger, &Bind)| {
+            b.follow && matches!(t, Trigger::Swipe(n, _) if *n == fingers)
+        };
+        if self.settings.current.triggers.iter().any(asks) {
+            let follow = Follow { direction: None, progress: 0.0, timer: None, unsent: false };
+            self.send_events(vec![swipe.event(&follow, "begin")]);
+            swipe.follow = Some(follow);
+        }
+        self.swipe = Some(swipe);
     }
 
     pub fn swipe_update(&mut self, delta: Point<f64, Logical>) {
@@ -75,13 +115,15 @@ impl State {
         let elapsed = (now - swipe.last).as_secs_f64() * 1000.0;
         // Older movement counts less the longer ago it was.
         let old = (-elapsed / MEMORY).exp();
-        swipe.speed = old * swipe.speed + (1.0 - old) * delta.x / elapsed.max(1.0);
+        swipe.speed = swipe.speed.upscale(old) + delta.upscale((1.0 - old) / elapsed.max(1.0));
         swipe.last = now;
-        let (fingers, Point { x, y, .. }) = (swipe.fingers, swipe.travelled);
+        let (fingers, hold, Point { x, y, .. }) = (swipe.fingers, swipe.hold, swipe.travelled);
+        if self.slide.is_none() && self.follow_swipe() {
+            return;
+        }
         if self.slide.is_none() && (x.abs() < DECIDED || x.abs() < y.abs()) {
             return;
         }
-        let hold = swipe.hold;
         let turned = |s: &Slide| if s.leftward { x > hold } else { x < hold };
         if self.slide.as_ref().is_none_or(turned) {
             let leftward = if self.slide.is_some() { x < hold } else { x < 0.0 };
@@ -113,10 +155,15 @@ impl State {
     }
 
     pub fn swipe_end(&mut self, cancelled: bool) {
-        let Some(swipe) = self.swipe.take() else { return };
+        let Some(mut swipe) = self.swipe.take() else { return };
+        if let Some(follow) = swipe.follow.take()
+            && self.end_follow(&swipe, follow, cancelled)
+        {
+            return;
+        }
         let Point { x, y, .. } = swipe.travelled;
         if let Some(slide) = &self.slide {
-            let speed = if swipe.last.elapsed() > REST { 0.0 } else { swipe.speed };
+            let speed = swipe.speed().x;
             let speed = if slide.leftward { -speed } else { speed };
             if !cancelled && is_meant(x.abs() / FULL, speed) {
                 let command = slide.command.clone();
@@ -138,6 +185,84 @@ impl State {
             (false, _, false) => Direction::Up,
         };
         self.fire(Trigger::Swipe(swipe.fingers, direction));
+    }
+
+    /// Notes how far a vertical swipe is, if its binding asks for that.
+    fn follow_swipe(&mut self) -> bool {
+        let Some(swipe) = &mut self.swipe else { return false };
+        let Some(follow) = &mut swipe.follow else { return false };
+        let Point { x, y, .. } = swipe.travelled;
+        let mut now = (follow.direction, 0.0);
+        if y.abs() >= DECIDED && (now.0.is_some() || y.abs() > x.abs()) {
+            let direction = if y > 0.0 { Direction::Down } else { Direction::Up };
+            let trigger = Trigger::Swipe(swipe.fingers, direction);
+            if self.settings.current.triggers.get(&trigger).is_some_and(|b| b.follow) {
+                now = (Some(direction), ((y.abs() - DECIDED) / FULL).min(1.0));
+            }
+        }
+        if now.0.is_none() {
+            return false;
+        }
+        follow.unsent |= now != (follow.direction, follow.progress);
+        (follow.direction, follow.progress) = now;
+        if follow.timer.is_none() {
+            let frame = self.frame_time();
+            let timer = self.loop_handle.insert_source(Timer::immediate(), move |_, _, state| {
+                if state.report_follow() {
+                    return TimeoutAction::ToDuration(frame);
+                }
+                if let Some(follow) = state.swipe.as_mut().and_then(|s| s.follow.as_mut()) {
+                    follow.timer = None;
+                }
+                TimeoutAction::Drop
+            });
+            if let Some(follow) = self.swipe.as_mut().and_then(|s| s.follow.as_mut()) {
+                follow.timer = timer.ok();
+            }
+        }
+        true
+    }
+
+    /// Whether there was something to report.
+    fn report_follow(&mut self) -> bool {
+        let Some(swipe) = &mut self.swipe else { return false };
+        let Some(follow) = swipe.follow.as_mut().filter(|f| f.unsent) else { return false };
+        follow.unsent = false;
+        let event = swipe.follow.as_ref().map(|f| swipe.event(f, "update"));
+        self.send_events(event.into_iter().collect());
+        true
+    }
+
+    /// Whether that was all there is to do for this swipe.
+    fn end_follow(&mut self, swipe: &Swipe, follow: Follow, cancelled: bool) -> bool {
+        if let Some(timer) = follow.timer {
+            self.loop_handle.remove(timer);
+        }
+        let speed = swipe.speed().y;
+        let speed = if follow.direction == Some(Direction::Up) { -speed } else { speed };
+        let followed = follow.direction.filter(|_| !cancelled && is_meant(follow.progress, speed));
+        let mut event = swipe.event(&follow, if cancelled { "cancel" } else { "end" });
+        event["meant"] = followed.is_some().into();
+        // Before the action, so that whoever it starts knows already.
+        self.send_events(vec![event]);
+        if let Some(direction) = followed {
+            self.fire(Trigger::Swipe(swipe.fingers, direction));
+        }
+        follow.direction.is_some()
+    }
+
+    /// Subscribers hear nothing while locked, so tell them before.
+    pub fn cancel_follow(&mut self) {
+        if self.swipe.as_ref().is_some_and(|s| s.follow.is_some()) {
+            self.swipe_end(true);
+        }
+    }
+
+    /// Between two refreshes of the focused output.
+    fn frame_time(&self) -> Duration {
+        let id = self.model.focused_output();
+        let mode = self.screens.iter().find(|s| s.id == id).and_then(|s| s.output.current_mode());
+        Duration::from_secs_f64(1000.0 / mode.map_or(60_000, |m| m.refresh.max(1000)) as f64)
     }
 
     /// Forgets the workspace under the fingers, which are back where they

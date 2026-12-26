@@ -332,7 +332,7 @@ impl Source<'_> {
     fn trigger(&self, config: &mut Config, node: &KdlNode, trigger: Trigger) -> Result<()> {
         // Closing the lid must work while locked, or it could not relock.
         let when_locked = matches!(trigger, Trigger::LidClose | Trigger::LidOpen);
-        let bind = Bind { actions: self.actions(node)?, repeat: false, when_locked };
+        let bind = Bind { actions: self.actions(node)?, when_locked, ..Bind::default() };
         if config.triggers.insert(trigger, bind).is_some() {
             return Err(self.error(node, format!("'{}' is bound twice", node.name().value())));
         }
@@ -494,14 +494,24 @@ impl Source<'_> {
                 "swipe-down" => Direction::Down,
                 _ => return Err(self.unknown(n, "gestures")),
             };
-            let fingers = match n.entries() {
-                [e] if e.name().is_some_and(|n| n.value() == "fingers") => e.value().as_integer(),
-                _ => None,
-            };
-            let fingers = fingers
-                .filter(|f| (3..=5).contains(f))
-                .ok_or_else(|| self.error(n, "swipes need fingers=3, 4 or 5"))?;
-            self.trigger(config, n, Trigger::Swipe(fingers as u32, direction))?;
+            let (mut fingers, mut follow) = (None, false);
+            for e in n.entries() {
+                match (e.name().map(|n| n.value()), e.value().as_integer(), e.value().as_bool()) {
+                    (Some("fingers"), Some(count @ 3..=5), _) => fingers = Some(count as u32),
+                    (Some("follow"), _, Some(value)) => follow = value,
+                    _ => {
+                        let m = "swipes take fingers=3, 4 or 5, and follow=#true";
+                        return Err(self.error(n, m));
+                    }
+                }
+            }
+            let fingers = fingers.ok_or_else(|| self.error(n, "swipes need fingers=3, 4 or 5"))?;
+            if follow && !matches!(direction, Direction::Up | Direction::Down) {
+                return Err(self.error(n, "only swipe-up and swipe-down take follow=#true"));
+            }
+            let trigger = Trigger::Swipe(fingers, direction);
+            self.trigger(config, n, trigger)?;
+            config.triggers.entry(trigger).and_modify(|bind| bind.follow = follow);
         }
         Ok(())
     }
@@ -602,7 +612,7 @@ impl Source<'_> {
         for node in nodes {
             let name = node.name().value();
             let key = Key::parse(name).map_err(|m| self.error(node, m))?;
-            let mut bind = Bind { actions: self.actions(node)?, repeat: false, when_locked: false };
+            let mut bind = Bind { actions: self.actions(node)?, ..Bind::default() };
             for entry in node.entries() {
                 match (entry.name().map(|n| n.value()), entry.value().as_bool()) {
                     (Some("repeat"), Some(value)) => bind.repeat = value,

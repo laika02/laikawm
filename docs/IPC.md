@@ -58,7 +58,7 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `output.focus` | `output_id` | |
 | `output.focus_direction` | `direction` | `focus-output DIR` |
 | `nested.set_outputs` | `numbers`, e.g. `[1,2]` | `nested-outputs [N...]` |
-| `nested.swipe` | `fingers`, `dx`, `end` | |
+| `nested.swipe` | `fingers`, `dx`, `dy`, `end`, `cancel` | |
 
 `direction` is `left`, `right`, `up` or `down`. Commands without a
 `window_id` act on the focused window. `target` is one of
@@ -119,11 +119,29 @@ answered, and events wait until it is unlocked.
 | `mode_changed` | `mode`, null for the normal one |
 | `night_light_changed` | `night_light`: `on`, `mode`, `temperature` |
 | `config_changed` | `config`: `path` and `error` |
+| `swipe` | `phase`, `fingers`, `direction`, `progress`, and `meant` at the end |
 
 `seq` rises by one per event; the first follows the `seq` of the reply. Events
 describe settled states, so several quick changes may arrive as one. A change
 of only `client_size` sends nothing. A subscriber that stops reading is
 disconnected once its socket buffer is full; subscribe again to resume from a
 new snapshot.
+
+`swipe` is sent only for swipes with as many fingers as a binding with
+`follow=#true`. Its `phase` is
+
+- `begin` as soon as the touchpad reports a swipe. Which way it goes is not
+  known yet: `direction` is null.
+- `update` when `progress`, from 0 to 1, has changed; at most once per frame.
+  Going back lowers it. `direction` is `up` or `down`, and may change where
+  `progress` is 0.
+- `end` when the fingers let go. `meant` tells whether the action runs, which
+  it does right after.
+- `cancel` when it came to nothing, such as when the session locks. `meant` is
+  false.
+
+Every `begin` is followed by one `end` or `cancel`. If `direction` is still null
+then, the swipe went a way that is not followed, and `meant` says nothing about
+what that way is bound to.
 
 Not implemented: event filters.

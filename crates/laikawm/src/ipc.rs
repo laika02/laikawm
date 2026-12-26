@@ -95,9 +95,14 @@ struct SwipeParams {
     fingers: u32,
     #[serde(default)]
     dx: f64,
+    #[serde(default)]
+    dy: f64,
     /// Whether the fingers let go afterwards.
     #[serde(default)]
     end: bool,
+    /// Whether the touchpad gives up on it.
+    #[serde(default)]
+    cancel: bool,
 }
 
 /// More would only be a mistake.
@@ -188,15 +193,24 @@ impl State {
             self.run_hooks_between(&old, &state);
             self.published.state = old;
         }
+        let events = changes(&self.published.state, &state);
+        self.published.state = state;
+        self.send_events(events);
+    }
+
+    /// Numbers events and sends them to all subscribers.
+    pub fn send_events(&mut self, events: Vec<Value>) {
+        if self.subscribers.is_empty() || self.lock.is_active() {
+            return;
+        }
         let mut text = String::new();
-        for mut event in changes(&self.published.state, &state) {
+        for mut event in events {
             self.published.seq += 1;
             event["seq"] = self.published.seq.into();
-            event["revision"] = state["revision"].clone();
+            event["revision"] = self.model.revision().into();
             let message = json!({ "jsonrpc": "2.0", "method": "event", "params": event });
             text.push_str(&format!("{message}\n"));
         }
-        self.published.state = state;
         if text.is_empty() {
             return;
         }
@@ -349,9 +363,9 @@ impl State {
                 if self.swipe.is_none() {
                     self.swipe_begin(params.fingers);
                 }
-                self.swipe_update((params.dx, 0.0).into());
-                if params.end {
-                    self.swipe_end(false);
+                self.swipe_update((params.dx, params.dy).into());
+                if params.end || params.cancel {
+                    self.swipe_end(params.cancel);
                 }
                 Ok(json!({ "outcome": "changed" }))
             }

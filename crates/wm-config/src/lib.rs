@@ -36,7 +36,7 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Bind {
     /// Performed in order.
     pub actions: Vec<Action>,
@@ -44,6 +44,8 @@ pub struct Bind {
     pub repeat: bool,
     /// Whether it works while the session is locked.
     pub when_locked: bool,
+    /// Whether subscribers are told how far a swipe has come.
+    pub follow: bool,
 }
 
 pub type Binds = HashMap<Key, Bind>;

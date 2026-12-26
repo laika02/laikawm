@@ -10,6 +10,7 @@ python3 tests/nested_config.py target/debug     # configuration, rules, events
 python3 tests/nested_outputs.py target/debug    # several outputs, hotplug
 python3 tests/nested_desktop.py target/debug    # lock, capture, effects
 python3 tests/nested_effects.py target/debug    # batches, hooks, night light, animations, blur
+python3 tests/nested_quickshell.py target/debug # run menu that follows swipes; needs the owner's QML
 python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_x11.py target/debug        # X11 programs
 python3 tests/nested_swallow.py target/debug    # terminals and what they start

@@ -162,6 +162,18 @@ class VirtualInput:
         for i in range(1, steps + 1):
             self.move(*(a + (b - a) * i / steps for a, b in zip(start, end)))
 
+    def two_fingers(self, dy):
+        """Scrolls as a touchpad does; None lifts the fingers."""
+        self.send(self.POINTER, 5, struct.pack("I", 1))
+        # Never straight: nested, an axis without movement counts as lifted.
+        for axis, value in [(0, dy), (1, 0.1)]:
+            if dy is None:
+                self.send(self.POINTER, 6, struct.pack("II", 0, axis))
+            else:
+                self.send(self.POINTER, 3, struct.pack("IIi", 0, axis, int(value * 256)))
+        self.send(self.POINTER, 4)
+        time.sleep(0.01)
+
     def scroll(self):
         self.send(self.POINTER, 3, struct.pack("IIi", 0, 0, 15 * 256))
         self.send(self.POINTER, 4)

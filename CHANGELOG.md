@@ -31,6 +31,8 @@
   diagonally.
 - `profiler on` shows frame times on screen, in the colors of the theme;
   `laikactl profile` prints them.
+- `follow=#true` on a swipe up or down reports its progress to subscribers, as
+  `swipe` events, so that a menu can follow the fingers.
 - Workspace swipes track the fingers, also when the last switch is not over. Live blur
   behind floating windows, also bars and launchers by `layer-rule`; tiled ones
   share one blurred wallpaper.

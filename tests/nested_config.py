@@ -221,10 +221,144 @@ def events(t):
     step("a subscriber that never reads is cut off; others are unaffected")
 
 
+SWIPES = """
+gestures {
+    swipe-down fingers=3 follow=#true { exec-sh "echo down >> swiped"; }
+    swipe-up fingers=3 { exec-sh "echo up >> swiped"; }
+    swipe-up fingers=5 { exec-sh "echo five >> swiped"; }
+    swipe-up fingers=4 follow=#true { exec-sh "echo four >> swiped"; }
+}
+"""
+
+
+def swipes(t):
+    """Vertical swipes that report how far they are. 10 units decide the
+    direction, 350 more are the whole way."""
+    t.configure(CONFIG + SWIPES)
+    time.sleep(0.5)
+    e = Events(t)
+    focused = t.focused()
+    swiped = lambda: (t.work / "swiped").read_text().split() if (t.work / "swiped").exists() else []
+    swipe = lambda **params: t.ctl("raw", "nested.swipe", json.dumps({"fingers": 3} | params))
+    near = lambda want: lambda x: abs(x["progress"] - want) < 0.001
+
+    def update(want):
+        event = e.expect("swipe", near(want))
+        assert (event["phase"], event["fingers"], event["direction"]) == ("update", 3, "down"), event
+        assert "meant" not in event
+
+    def over(phase, meant, want=None):
+        event = e.expect("swipe", lambda x: x["phase"] in ("end", "cancel"))
+        assert (event["phase"], event["meant"]) == (phase, meant), event
+        assert want is None or near(want)(event), event
+
+    def rest():
+        time.sleep(0.15)
+
+    def begin():
+        event = e.expect("swipe")
+        want = {"phase": "begin", "fingers": 3, "direction": None, "progress": 0}
+        assert want.items() <= event.items(), event
+
+    # Along, back, further back than it began, and on: enough at rest.
+    swipe(dy=0)
+    begin()
+    swipe(dy=5)
+    swipe(dy=40)
+    update(0.1)
+    swipe(dy=140)
+    update(0.5)
+    swipe(dy=-70)
+    update(0.3)
+    swipe(dy=-200)
+    update(0)
+    swipe(dy=260)
+    update(165 / 350)
+    # Sideways now, and still the same swipe.
+    swipe(dx=400)
+    rest()
+    assert swiped() == [], "it acts at the end only"
+    swipe(end=True)
+    over("end", True)
+    wait("the action", lambda: swiped() == ["down"])
+    step("a following swipe tells how far it is, there and back")
+
+    swipe(dy=100)
+    rest()
+    swipe(end=True)
+    over("end", False)
+    swipe(dy=360)
+    rest()
+    swipe(dy=-60)
+    swipe(dy=-60, end=True)
+    over("end", False)
+    rest()
+    assert swiped() == ["down"], "too short, or thrown back"
+    swipe(dy=30)
+    swipe(dy=30, end=True)
+    over("end", True)
+    wait("a flick", lambda: swiped() == ["down"] * 2)
+    swipe(dy=360)
+    update(1)
+    swipe(dy=30)
+    swipe(cancel=True)
+    over("cancel", False, 1)
+    rest()
+    assert swiped() == ["down"] * 2, "cancelled"
+    step("only a swipe that is meant acts; short and cancelled ones do not")
+
+    # More often than the screen refreshes, over one connection.
+    quiet = len(e.seen)
+    with socket.socket(socket.AF_UNIX) as fast:
+        fast.connect(str(t.sock))
+        start = time.monotonic()
+        for _ in range(150):
+            fast.sendall(b'{"jsonrpc":"2.0","method":"nested.swipe","params":{"fingers":3,"dy":2}}\n')
+            time.sleep(0.002)
+        update((300 - 10) / 350)
+        frames = (time.monotonic() - start) * 60
+    swipe(cancel=True)
+    over("cancel", False)
+    sent = e.seen[quiet:].count("swipe") - 2
+    assert 5 < sent <= frames + 2, (sent, frames)
+    step(f"fast fingers send at most one update per frame ({sent} of 150)")
+
+    # Those that do not follow are as ever: enough after 50 units. Begun
+    # with as many fingers as one that does, they are only told to be over.
+    swipe(dy=-60)
+    begin()
+    rest()
+    swipe(end=True)
+    event = e.expect("swipe")
+    assert (event["phase"], event["direction"], event["meant"]) == ("end", None, False), event
+    wait("swipe-up", lambda: swiped()[2:] == ["up"])
+    swipe(dy=-40, end=True)
+    swipe(dx=200, end=True)
+    before = len(e.seen)
+    swipe(fingers=5, dy=-60, end=True)
+    wait("five fingers", lambda: swiped()[3:] == ["five"])
+    swipe(fingers=4, dy=-360, end=True)
+    event = e.expect("swipe", lambda x: x["phase"] == "end" and x["fingers"] == 4)
+    assert (event["direction"], event["meant"]) == ("up", True), event
+    wait("four fingers", lambda: swiped()[4:] == ["four"])
+    assert e.seen[before:].count("swipe") <= 7, e.seen[before:]
+
+    # Through the start and out the other way, which then is what it does.
+    swipe(fingers=4, dy=100)
+    swipe(fingers=4, dy=-400)
+    rest()
+    swipe(fingers=4, end=True)
+    event = e.expect("swipe", lambda x: x["phase"] == "end" and x["direction"] == "up")
+    wait("the other way", lambda: swiped()[5:] == ["four"])
+    assert t.focused() == focused
+    step("swipes that do not follow act as before")
+
+
 def scenario(t):
     a_id = config(t)
     keyboard(t, a_id)
     events(t)
+    swipes(t)
 
 
 if __name__ == "__main__":

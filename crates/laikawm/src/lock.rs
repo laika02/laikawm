@@ -59,6 +59,7 @@ impl SessionLockHandler for State {
         }
         tracing::info!("locking the session");
         self.cancel_drag();
+        self.cancel_follow();
         self.stop_repeat();
         self.forget_lock_surfaces();
         self.lock = Lock::Closing(locker);
