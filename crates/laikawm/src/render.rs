@@ -23,7 +23,7 @@ use wm_core::{Rect, WindowId, WindowKind};
 
 use crate::{
     animation::{Drawn, Piece},
-    blur::Backdrop,
+    blur::{Backdrop, Live},
     effects::{Content, FILL, Picture, Styled, texture_size},
     state::{State, content_in, tab_rects_in, toplevel_surface},
 };
@@ -37,6 +37,7 @@ render_elements! {
     Popup = Surface,
     Window = Content,
     Picture = Picture,
+    Blurred = Live,
     Solid = SolidColorRenderElement,
     Styled = Styled,
     Shape = PixelShaderElement,
@@ -103,7 +104,10 @@ impl State {
             return finish(elements, offset);
         }
         let (above, below) = self.shown_layers(screen.id);
-        let stack = self.stack_on(screen);
+        let mut stack = self.stack_on(screen);
+        let slide = self.slide.as_ref().filter(|s| s.output == screen.id);
+        stack.extend(slide.iter().flat_map(|s| &s.guests));
+        let next_focus = slide.and_then(|s| s.focus);
         let focused = self.model.focused();
         let style = &self.settings.current;
         let map = layer_map_for_output(&screen.output);
@@ -117,22 +121,35 @@ impl State {
             let kind = Kind::Unspecified;
             Element::from(SolidColorRenderElement::from_buffer(buffer, at, scale, alpha, kind))
         };
-        let mut draw_layers = |layers: &[Layer]| {
+        let blur = Some(style.blur).filter(|b| b.enabled).zip(shaders);
+        let version = self.blur_version;
+        let live = |id: Id, rect: Rectangle<i32, Physical>, radius: f32, alpha: f32| {
+            let (blur, shaders) = blur?;
+            let (shaders, commit) = (shaders.clone(), version);
+            Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha }))
+        };
+        let mut draw_layers = |layers: &[Layer], blurs: bool| {
             let mut out: Vec<Element> = Vec::new();
             for layer in layers.iter().flat_map(|l| map.layers_on(*l).rev()) {
                 let Some(geometry) = map.layer_geometry(layer) else { continue };
                 let at = geometry.loc.to_physical_precise_round(scale);
                 out.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
+                let look = style.layer_look(layer.namespace());
+                if blurs && look.blur {
+                    let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
+                    let size = geometry.size.to_physical_precise_round(scale);
+                    let radius = (look.corner_radius as f64 * scale.x) as f32;
+                    out.extend(live(id, Rectangle::new(at, size), radius, 1.0));
+                }
             }
             out
         };
-        let mut overlay = draw_layers(above);
-        let mut underlay = draw_layers(below);
-        let blur = Some(style.blur).filter(|b| b.enabled).zip(shaders);
+        let mut overlay = draw_layers(above, true);
+        let mut underlay = draw_layers(below, true);
         let backdrop = self.backdrops.entry(screen.id).or_default();
         match blur {
-            Some((blur, shaders)) => {
-                let behind = finish(draw_layers(below), Point::default());
+            Some((blur, shaders)) if blur.xray => {
+                let behind = finish(draw_layers(below, false), Point::default());
                 let background = style.background.into();
                 let made = Backdrop::update(
                     backdrop, renderer, shaders, &behind, pixels, scale.x, blur, background,
@@ -142,11 +159,14 @@ impl State {
                     *backdrop = None;
                 }
             }
-            None => *backdrop = None,
+            _ => *backdrop = None,
         }
         let backdrop = backdrop.as_ref();
-        // The part of the blurred wallpaper that is behind a window.
+        // What shows through a window.
         let behind = |id: &Id, clip: Rectangle<i32, Physical>, radius, alpha| {
+            if !style.blur.xray {
+                return live(id.clone(), clip, radius, alpha);
+            }
             let (backdrop, (_, shaders)) = backdrop.zip(blur)?;
             Some(Element::from(Picture {
                 id: id.clone(),
@@ -218,7 +238,7 @@ impl State {
             let fullscreen = mapped.kind == WindowKind::Fullscreen;
             let radius = if fullscreen || shaders.is_none() { 0 } else { style.corner_radius };
             let inner_radius = if mapped.tab_bar > 0 { 0 } else { radius };
-            let active = focused == Some(*id);
+            let active = focused == Some(*id) || next_focus == Some(*id);
             let px = |length: i32| (length as f64 * scale.x) as f32;
             if let Some(shaders) = shaders
                 && style.dim_inactive > 0.0

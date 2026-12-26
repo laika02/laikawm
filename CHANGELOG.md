@@ -19,6 +19,8 @@
 - `layout { mode "manual"; }`: rows and columns as in Sway. A chosen split
   direction now stays with its window, and directional focus returns to the
   neighbour used last.
+- Workspace swipes follow the fingers. Live blur, also behind bars and
+  launchers by `layer-rule`.
 - Animations, background blur, night light (also through gammastep), hooks, and
   `laikactl batch` for several layout changes as one.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.

@@ -89,6 +89,17 @@ struct NightParams {
     temperature: Option<i32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwipeParams {
+    fingers: u32,
+    #[serde(default)]
+    dx: f64,
+    /// Whether the fingers let go afterwards.
+    #[serde(default)]
+    end: bool,
+}
+
 /// More would only be a mistake.
 const MAX_BATCH: usize = 256;
 
@@ -322,6 +333,22 @@ impl State {
                 let params: NestedParams = serde_json::from_value(params)
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
                 self.set_nested_outputs(params.numbers).map_err(RpcError::failed)?;
+                Ok(json!({ "outcome": "changed" }))
+            }
+            // Neither do hosts pass on swipes.
+            "nested.swipe" => {
+                let params: SwipeParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                if self.backend.nested().is_none() {
+                    return Err(RpcError::failed("not a nested session"));
+                }
+                if self.swipe.is_none() {
+                    self.swipe_begin(params.fingers);
+                }
+                self.swipe_update((params.dx, 0.0).into());
+                if params.end {
+                    self.swipe_end(false);
+                }
                 Ok(json!({ "outcome": "changed" }))
             }
             "window.close" => {

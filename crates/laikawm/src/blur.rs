@@ -1,25 +1,32 @@
-//! The blurred wallpaper that shows through translucent windows.
+//! Blur of what shows through translucent windows and layers.
 //!
-//! What lies behind windows is the wallpaper and the layers on it, not other
-//! windows. So one blurred copy per output will do, and it is only made
-//! again when the wallpaper changes.
+//! [`Live`] blurs whatever has been drawn below, again whenever that changes.
+//! [`Backdrop`] is the cheaper alternative: one blurred copy of the wallpaper
+//! per output, as if other windows were not there.
+
+use std::cell::RefCell;
 
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, Color32F, Frame as _, Offscreen, Renderer, Texture as _,
+            Bind, BlitFrame as _, Color32F, Frame as _, FrameContext as _, Offscreen, Renderer,
+            Texture as _, TextureFilter,
             damage::OutputDamageTracker,
-            gles::{GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
+            element::{Element, Id, RenderElement, UnderlyingStorage},
+            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
             utils::CommitCounter,
         },
     },
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 use wm_config::Blur;
 
-use crate::{effects::Shaders, render::OutputElement};
+use crate::{
+    effects::{Shaders, rounding},
+    render::OutputElement,
+};
 
 /// What a blurred copy was made for.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +57,7 @@ fn pass(
     program: &GlesTexProgram,
     from: &GlesTexture,
     to: &mut GlesTexture,
+    transform: Transform,
     uniforms: &[Uniform<'_>],
 ) -> Result<()> {
     let size: Size<i32, Physical> = (to.size().w, to.size().h).into();
@@ -66,7 +74,7 @@ fn pass(
             whole,
             &[whole],
             &[whole],
-            Transform::Normal,
+            transform,
             1.0,
             Some(program),
             uniforms,
@@ -77,49 +85,204 @@ fn pass(
     Ok(())
 }
 
+/// Textures to blur in, for one size and number of passes.
+struct Workshop {
+    /// The original, and ever smaller copies.
+    levels: Vec<GlesTexture>,
+    result: GlesTexture,
+    size: Size<i32, Physical>,
+    /// How the original is turned relative to the result.
+    transform: Transform,
+}
+
+impl Workshop {
+    fn new(
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        transform: Transform,
+        passes: i32,
+    ) -> Result<Self> {
+        let mut levels = vec![target(renderer, transform.transform_size(size))?];
+        for i in 1..=passes {
+            let size = Size::from(((size.w >> i).max(1), (size.h >> i).max(1)));
+            levels.push(target(renderer, size)?);
+        }
+        Ok(Self { levels, result: target(renderer, size)?, size, transform })
+    }
+
+    fn fits(&self, size: Size<i32, Physical>, transform: Transform, passes: i32) -> bool {
+        self.size == size && self.transform == transform && self.levels.len() == passes as usize + 1
+    }
+
+    /// Dual Kawase: shrink by half several times, then grow back. Each step
+    /// mixes neighbouring pixels.
+    fn blur(&mut self, renderer: &mut GlesRenderer, shaders: &Shaders, blur: &Blur) -> Result<()> {
+        let step = |of: &GlesTexture| {
+            let reach = 0.5 * blur.radius as f32;
+            Uniform::new("reach", [reach / of.size().w as f32, reach / of.size().h as f32])
+        };
+        let inset = |of: &GlesTexture| {
+            Uniform::new("inset", [0.5 / of.size().w as f32, 0.5 / of.size().h as f32])
+        };
+        for i in 1..self.levels.len() {
+            let (larger, smaller) = self.levels.split_at_mut(i);
+            let (from, to) = (&larger[i - 1], &mut smaller[0]);
+            // Frames have the inverse of what their contents need.
+            let transform = if i == 1 { self.transform.invert() } else { Transform::Normal };
+            let uniforms = [step(from), inset(from)];
+            pass(renderer, &shaders.shrink, from, to, transform, &uniforms)?;
+        }
+        for i in (1..self.levels.len()).rev() {
+            let (larger, smaller) = self.levels.split_at_mut(i);
+            let last = i == 1;
+            let (from, to) =
+                (&smaller[0], if last { &mut self.result } else { &mut larger[i - 1] });
+            let adjust = |value: f64| if last { value as f32 } else { 1.0 };
+            let Blur { brightness, contrast, saturation, .. } = *blur;
+            let uniforms = [
+                step(from),
+                inset(from),
+                Uniform::new("adjust", [adjust(brightness), adjust(contrast), adjust(saturation)]),
+            ];
+            pass(renderer, &shaders.grow, from, to, Transform::Normal, &uniforms)?;
+        }
+        Ok(())
+    }
+}
+
 fn blurred(
     renderer: &mut GlesRenderer,
     shaders: &Shaders,
     elements: &[OutputElement],
     key: &Key,
 ) -> Result<GlesTexture> {
-    let mut sharp = target(renderer, key.size)?;
+    let mut shop = Workshop::new(renderer, key.size, Transform::Normal, key.blur.passes)?;
     {
-        let mut framebuffer = renderer.bind(&mut sharp).map_err(|e| anyhow!("bind: {e}"))?;
+        let sharp = &mut shop.levels[0];
+        let mut framebuffer = renderer.bind(sharp).map_err(|e| anyhow!("bind: {e}"))?;
         OutputDamageTracker::new(key.size, key.scale, Transform::Normal)
             .render_output(renderer, &mut framebuffer, 0, elements, key.background)
             .map_err(|e| anyhow!("draw: {e}"))?;
     }
-    // Dual Kawase: shrink by half several times, then grow back. Each step
-    // mixes neighbouring pixels.
-    let mut levels = vec![sharp];
-    for i in 1..=key.blur.passes {
-        let size = Size::from(((key.size.w >> i).max(1), (key.size.h >> i).max(1)));
-        levels.push(target(renderer, size)?);
+    shop.blur(renderer, shaders, &key.blur)?;
+    Ok(shop.result)
+}
+
+/// Blurs what is below it, inside a rounded rectangle.
+pub struct Live {
+    pub id: Id,
+    /// Changes with the settings; what lies below is watched anyway.
+    pub commit: CommitCounter,
+    pub shaders: Shaders,
+    pub blur: Blur,
+    pub rect: Rectangle<i32, Physical>,
+    pub radius: f32,
+    pub alpha: f32,
+}
+
+impl Live {
+    fn capture(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        dst: Rectangle<i32, Physical>,
+        slot: &mut Option<Workshop>,
+    ) -> Result<()> {
+        let (transform, area) = (frame.transformation(), frame.output_size());
+        let passes = self.blur.passes;
+        if !slot.as_ref().is_some_and(|shop| shop.fits(dst.size, transform, passes)) {
+            // Free the old ones first.
+            *slot = None;
+            *slot = Some(Workshop::new(frame.renderer().as_mut(), dst.size, transform, passes)?);
+        }
+        let Some(shop) = slot else { return Ok(()) };
+        {
+            let raw = &mut shop.levels[0];
+            let whole = Rectangle::from_size((raw.size().w, raw.size().h).into());
+            let below = transform.transform_rect_in(dst, &area);
+            let bound = frame.renderer().as_mut().bind(raw);
+            let mut raw = bound.map_err(|e| anyhow!("bind: {e}"))?;
+            // Used in the same context, so there is no need to wait.
+            let _sync = frame
+                .blit_to(&mut raw, below, whole, TextureFilter::Nearest)
+                .map_err(|e| anyhow!("copy: {e}"))?;
+        }
+        shop.blur(frame.renderer().as_mut(), &self.shaders, &self.blur)
     }
-    let step = |of: &GlesTexture| {
-        let reach = 0.5 * key.blur.radius as f32;
-        Uniform::new("reach", [reach / of.size().w as f32, reach / of.size().h as f32])
-    };
-    for i in 1..levels.len() {
-        let (larger, smaller) = levels.split_at_mut(i);
-        let (from, to) = (&larger[i - 1], &mut smaller[0]);
-        let uniforms = [step(from)];
-        pass(renderer, &shaders.shrink, from, to, &uniforms)?;
+}
+
+impl Element for Live {
+    fn id(&self) -> &Id {
+        &self.id
     }
-    for i in (1..levels.len()).rev() {
-        let (larger, smaller) = levels.split_at_mut(i);
-        let (from, to) = (&smaller[0], &mut larger[i - 1]);
-        let last = i == 1;
-        let adjust = |value: f64| if last { value as f32 } else { 1.0 };
-        let Blur { brightness, contrast, saturation, .. } = key.blur;
-        let uniforms = [
-            step(from),
-            Uniform::new("adjust", [adjust(brightness), adjust(contrast), adjust(saturation)]),
-        ];
-        pass(renderer, &shaders.grow, from, to, &uniforms)?;
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
     }
-    Ok(levels.swap_remove(0))
+    /// Its own pixels, so that a cropped part knows where it belongs.
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        Rectangle::from_size((self.rect.size.w as f64, self.rect.size.h as f64).into())
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.rect
+    }
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+    fn is_framebuffer_effect(&self) -> bool {
+        true
+    }
+}
+
+impl RenderElement<GlesRenderer> for Live {
+    fn capture_framebuffer(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), GlesError> {
+        let slot = cache.get_or_insert(|| RefCell::new(None::<Workshop>));
+        let mut slot = slot.borrow_mut();
+        // Without blur is better than without a picture.
+        if let Err(e) = self.capture(frame, dst, &mut slot) {
+            tracing::warn!("blur: {e:#}");
+            *slot = None;
+        }
+        Ok(())
+    }
+
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let slot = cache.and_then(|c| c.get::<RefCell<Option<Workshop>>>());
+        let Some(slot) = slot.map(|s| s.borrow()) else { return Ok(()) };
+        let Some(shop) = &*slot else { return Ok(()) };
+        let size = shop.result.size().to_f64();
+        let whole = Rectangle::from_size(size);
+        let at = Point::from((src.loc.x.round() as i32, src.loc.y.round() as i32));
+        let window = Rectangle::from_size(self.rect.size);
+        let part = Rectangle::new(at, dst.size);
+        frame.render_texture_from_to(
+            &shop.result,
+            whole,
+            dst,
+            damage,
+            opaque_regions,
+            Transform::Normal,
+            self.alpha,
+            Some(&self.shaders.surface),
+            &rounding(size, whole, part, window, self.radius),
+        )
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
 }
 
 impl Backdrop {

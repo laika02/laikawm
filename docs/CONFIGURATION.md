@@ -82,11 +82,28 @@ At the top level there are also:
 appearance { blur { enabled #true; radius 3; passes 2; }; }
 ```
 
-Blurs the wallpaper where a window is translucent, by its own drawing or an
-`opacity` rule. Each of `passes` (1-6) doubles the reach, `radius` (0.5-20)
+Blurs what is below a window where it is translucent, by its own drawing or an
+`opacity` rule. That is redone whenever something below changes. With `xray`,
+only the wallpaper shows through, blurred once: cheaper with, say, a video
+below, but other windows underneath are not seen. Each of `passes` (1-6) doubles the reach, `radius` (0.5-20)
 fine-tunes it; `brightness`, `contrast` and `saturation` (0-2) adjust the
-result. Other windows below a floating one are not blurred but hidden by the
-blurred wallpaper. Bars and launchers get no blur.
+result.
+
+Bars, launchers and notifications get blur only by rule:
+
+```kdl
+layer-rule {
+    match namespace="^waybar$"
+    blur #true
+    corner-radius 8   // if it draws round corners itself
+}
+```
+
+Blur fills the surface's whole rectangle, also where it is fully transparent.
+Namespaces are patterns like those of window rules, several `match` lines are
+alternatives, and later rules win. waybar uses `waybar`, wofi `wofi`, mako
+`notifications`; for others, look for `get_layer_surface` in the output of
+`WAYLAND_DEBUG=1 PROGRAM`. This needs `blur` to be `enabled`.
 
 ## Animations
 
@@ -102,6 +119,15 @@ The others are `window-close`, `window-move` (also resizing) and
 `"ease-out"`, `"ease-in-out"` or the numbers of a CSS `cubic-bezier()`. A
 duration of 0 turns one off. Only the picture is animated: focus, clicks and
 IPC go by the final places at once. Dragging is never animated.
+
+## Swipes
+
+With animations on, a left or right swipe whose only action changes the
+workspace (`workspace-next`, `workspace-previous`, `workspace`,
+`workspace-back-and-forth`) pulls it in under the fingers. Letting go after a
+third of the way, or with a flick, switches; otherwise it slides back. The
+picture always goes the way the fingers go, whichever workspace is bound to
+that direction. All other swipes act once, at the end.
 
 ## Night light
 

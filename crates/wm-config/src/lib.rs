@@ -12,7 +12,7 @@ use std::{
 use regex::Regex;
 use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
-pub use effects::{Animation, Animations, Blur, Curve, Hook, NightLight, NightMode};
+pub use effects::{Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode};
 pub use keys::{Key, ModKey, Mods};
 
 /// The configuration used when the user has none.
@@ -149,6 +149,7 @@ pub struct Config {
     pub animations: Animations,
     pub night_light: NightLight,
     pub hooks: Vec<Hook>,
+    layer_rules: Vec<effects::LayerRule>,
     pub tab_bar_height: i32,
     pub tab_active: Color,
     pub tab_inactive: Color,
@@ -213,6 +214,18 @@ impl Config {
         parse::file(&mut config, path)?;
         parse::check(&config, path)?;
         Ok(config)
+    }
+
+    /// Combines all rules matching a layer surface. Later rules win.
+    pub fn layer_look(&self, namespace: &str) -> LayerLook {
+        let mut look = LayerLook::default();
+        for rule in &self.layer_rules {
+            if rule.matches.iter().any(|m| m.is_match(namespace)) {
+                look.blur = rule.blur.unwrap_or(look.blur);
+                look.corner_radius = rule.corner_radius.unwrap_or(look.corner_radius);
+            }
+        }
+        look
     }
 
     /// Combines all rules matching a window. Later rules win.

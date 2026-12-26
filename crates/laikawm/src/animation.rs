@@ -55,7 +55,7 @@ pub struct Drawn {
 /// The picture of a window that is closing or sliding away. Nothing can
 /// interact with it.
 pub struct Ghost {
-    window: WindowId,
+    pub window: WindowId,
     pub output: OutputId,
     pub drawn: Drawn,
     from: Rect,
@@ -119,9 +119,10 @@ impl Piece {
 impl MappedWindow {
     /// Where to draw the window now, and how opaque.
     pub fn visual(&self, now: Instant) -> (Rect, f32) {
-        let Some(m) = &self.motion else { return (self.rect, 1.0) };
+        let to = shifted(self.rect, self.shift);
+        let Some(m) = &self.motion else { return (to, 1.0) };
         let at = progress(m.start, &m.animation, now);
-        (between(m.from, self.rect, at), mix(m.fade, 1.0, at))
+        (between(m.from, to, at), mix(m.fade, 1.0, at))
     }
 }
 
@@ -170,7 +171,7 @@ impl Ghost {
 
 impl State {
     /// Whether windows are animated at all at the moment.
-    fn animates(&self) -> bool {
+    pub fn animates(&self) -> bool {
         self.settings.current.animations.enabled && self.shaders.is_some() && !self.lock.is_active()
     }
 
@@ -195,11 +196,13 @@ impl State {
         let shown: HashMap<OutputId, WorkspaceId> =
             self.model.outputs().map(|o| (o.id, o.workspace)).collect();
         let before = std::mem::replace(&mut self.shown_workspaces, shown.clone());
+        // Whatever this change is, it ends what the fingers were doing.
+        let swiped = self.slide.take();
         let snap = std::mem::take(&mut self.snap) || self.drag.is_some();
         if !self.animates() {
             self.ghosts.clear();
             for mapped in self.windows.values_mut() {
-                (mapped.motion, mapped.fresh) = (None, false);
+                (mapped.motion, mapped.fresh, mapped.shift) = (None, false, 0);
             }
             return;
         }
@@ -210,6 +213,9 @@ impl State {
         let slide = |output: OutputId| -> Option<i32> {
             let (old, new) = (before.get(&output)?, shown.get(&output)?);
             let width = *widths.get(&output)?;
+            if let Some(swiped) = swiped.as_ref().filter(|s| s.output == output && old != new) {
+                return Some(swiped.from);
+            }
             (old != new).then_some(if new > old { width } else { -width })
         };
         let start = |from, fade, animation: Animation| {
@@ -217,7 +223,14 @@ impl State {
         };
         for (id, mapped) in &mut self.windows {
             let Some(place) = placements.iter().find(|p| p.window_id == *id) else {
+                let guest = swiped.as_ref().filter(|s| s.guests.contains(id));
+                if let Some(swiped) = guest.filter(|_| !mapped.visible) {
+                    // Not let in after all.
+                    let way = Some(swiped.from);
+                    self.ghosts.extend(Ghost::of(*id, mapped, now, style.workspace_switch, way));
+                }
                 if !std::mem::take(&mut mapped.visible) {
+                    mapped.shift = 0;
                     continue;
                 }
                 let zoomed = placements.iter().any(|p| {
@@ -231,10 +244,12 @@ impl State {
                     None => Ghost::of(*id, mapped, now, style.window_close, None),
                 };
                 self.ghosts.extend(ghost);
-                mapped.motion = None;
+                (mapped.motion, mapped.shift) = (None, 0);
                 continue;
             };
             let to = place.rect;
+            let seen = mapped.visual(now);
+            let shift = std::mem::take(&mut mapped.shift);
             let fresh = std::mem::take(&mut mapped.fresh);
             if fresh {
                 mapped.motion = start(small(to), 0.0, style.window_open);
@@ -242,6 +257,7 @@ impl State {
                 // If it was still on its way out, it turns round.
                 let leaving = self.ghosts.iter().position(|g| g.window == *id);
                 let leaving = leaving.map(|i| self.ghosts.swap_remove(i).visual(now));
+                let leaving = leaving.or((shift != 0).then_some(seen));
                 mapped.motion = if let Some(dx) = slide(place.output_id) {
                     let (from, fade) = leaving.unwrap_or((shifted(to, dx), 1.0));
                     start(from, fade, style.workspace_switch)
@@ -256,8 +272,9 @@ impl State {
                     mapped.motion = None;
                 }
             } else if mapped.rect != to {
-                let (from, fade) = mapped.visual(now);
-                mapped.motion = start(from, fade, style.window_move);
+                mapped.motion = start(seen.0, seen.1, style.window_move);
+            } else if shift != 0 {
+                mapped.motion = start(seen.0, seen.1, style.workspace_switch);
             }
         }
     }

@@ -64,10 +64,12 @@ pub struct Animations {
     pub workspace_switch: Animation,
 }
 
-/// Blur of the wallpaper behind translucent windows.
+/// Blur of what is behind translucent windows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blur {
     pub enabled: bool,
+    /// Only the wallpaper, as if there were no windows in between.
+    pub xray: bool,
     /// How far samples lie apart.
     pub radius: f64,
     /// Each one doubles the reach.
@@ -75,6 +77,22 @@ pub struct Blur {
     pub brightness: f64,
     pub contrast: f64,
     pub saturation: f64,
+}
+
+/// Appearance of bars, launchers and the like, by their namespace.
+#[derive(Debug, Clone)]
+pub(crate) struct LayerRule {
+    pub matches: Vec<Regex>,
+    pub blur: Option<bool>,
+    pub corner_radius: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LayerLook {
+    /// Whether to blur what is behind them.
+    pub blur: bool,
+    /// The blur's, to fit corners they draw themselves.
+    pub corner_radius: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

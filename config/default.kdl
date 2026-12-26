@@ -33,10 +33,12 @@ appearance {
         focused "#00000080"
         unfocused "#00000050"
     }
-    // Blurs the wallpaper behind translucent windows. More passes reach
-    // further. Also: brightness, contrast and saturation, 1 being neutral.
+    // Blurs what is behind translucent windows; with xray only the wallpaper,
+    // which costs less. More passes reach further. Also: brightness, contrast
+    // and saturation, 1 being neutral.
     blur {
         enabled #false
+        xray #false
         radius 3
         passes 2
     }
@@ -248,6 +250,9 @@ mode "tabs" {
 
 // Programs to run on events; docs/CONFIGURATION.md lists them.
 // hook event="output-connected" { exec "my-monitor-script"; }
+
+// Blur behind a translucent bar or launcher.
+// layer-rule { match namespace="^waybar$"; blur #true; }
 
 // window-rule {
 //     match app-id="^org\\.pulseaudio\\.pavucontrol$"

@@ -23,15 +23,13 @@ use smithay::{
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
 use wm_config::{Action, Bind, Key, Mods, Trigger};
-use wm_core::{Command, Direction, WindowId};
+use wm_core::{Command, WindowId};
 
 use crate::state::State;
 
 // Linux evdev button codes.
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
-/// Swipes shorter than this, in the touchpad's units, are not meant.
-const SWIPE: f64 = 50.0;
 
 /// What to do with a key press.
 enum Press {
@@ -91,7 +89,7 @@ impl State {
         }
     }
 
-    fn run(&mut self, action: Action) {
+    pub fn run(&mut self, action: Action) {
         match action {
             Action::Command(command) => self.command(command),
             Action::Exec(words) => self.spawn(&words[0], &words[1..]),
@@ -153,7 +151,7 @@ impl State {
     /// host or another virtual terminal; otherwise clients and bindings
     /// would see e.g. Alt stuck down.
     pub fn release_input(&mut self) {
-        self.swipe = None;
+        self.swipe_end(true);
         self.cancel_drag();
         self.stop_repeat();
         self.swallowed_keys.clear();
@@ -181,7 +179,7 @@ impl State {
                 let (fingers, time) = (event.fingers(), event.time());
                 let bound = |t: &Trigger| matches!(t, Trigger::Swipe(n, _) if *n == fingers);
                 if self.settings.current.triggers.keys().any(bound) && !self.lock.is_active() {
-                    self.swipe = Some((fingers, Point::default()));
+                    self.swipe_begin(fingers);
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     let serial = SERIAL_COUNTER.next_serial();
                     let event = GestureSwipeBeginEvent { serial, time, fingers };
@@ -190,18 +188,16 @@ impl State {
             }
             InputEvent::GestureSwipeUpdate { event } => {
                 let (delta, time) = (event.delta(), event.time());
-                if let Some((_, travelled)) = &mut self.swipe {
-                    *travelled += delta;
+                if self.swipe.is_some() {
+                    self.swipe_update(delta);
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time, delta });
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
                 let (cancelled, time) = (event.cancelled(), event.time());
-                if let Some((fingers, travelled)) = self.swipe.take() {
-                    if !cancelled {
-                        self.swiped(fingers, travelled);
-                    }
+                if self.swipe.is_some() {
+                    self.swipe_end(cancelled);
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     let serial = SERIAL_COUNTER.next_serial();
                     let event = GestureSwipeEndEvent { serial, time, cancelled };
@@ -253,20 +249,6 @@ impl State {
         }
     }
 
-    fn swiped(&mut self, fingers: u32, travelled: Point<f64, Logical>) {
-        let Point { x, y, .. } = travelled;
-        if x.abs().max(y.abs()) < SWIPE {
-            return;
-        }
-        let direction = match (x.abs() > y.abs(), x > 0.0, y > 0.0) {
-            (true, true, _) => Direction::Right,
-            (true, false, _) => Direction::Left,
-            (false, _, true) => Direction::Down,
-            (false, _, false) => Direction::Up,
-        };
-        self.fire(Trigger::Swipe(fingers, direction));
-    }
-
     fn on_switch<I: InputBackend>(&mut self, event: I::SwitchToggleEvent) {
         if event.switch() == Some(Switch::Lid) {
             self.fire(match event.state() {
@@ -276,7 +258,7 @@ impl State {
         }
     }
 
-    fn fire(&mut self, trigger: Trigger) {
+    pub fn fire(&mut self, trigger: Trigger) {
         let bind = self.settings.current.triggers.get(&trigger).cloned();
         if let Some(bind) = bind.filter(|b| b.when_locked || !self.lock.is_active()) {
             bind.actions.into_iter().for_each(|action| self.run(action));

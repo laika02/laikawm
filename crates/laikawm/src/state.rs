@@ -20,7 +20,7 @@ use smithay::{
         renderer::{
             ImportDma,
             element::{Id, solid::SolidColorBuffer},
-            utils::with_renderer_surface_state,
+            utils::{CommitCounter, with_renderer_surface_state},
         },
     },
     desktop::{
@@ -87,8 +87,8 @@ use smithay::{
 };
 use wm_config::RuleEffect;
 use wm_core::{
-    Command, CommandError, Direction, Model, Outcome, OutputId, Rect, WindowId, WindowKind,
-    WorkspaceId, Zoom,
+    Command, CommandError, Direction, Model, Outcome, OutputId, Placement, Rect, WindowId,
+    WindowKind, WorkspaceId, Zoom,
 };
 
 use crate::{
@@ -105,6 +105,7 @@ use crate::{
     lock::Lock,
     night::Night,
     outputs::Screen,
+    swipe::{Slide, Swipe},
     workspaces::Watcher,
     xwayland::XWayland,
 };
@@ -139,6 +140,8 @@ pub struct MappedWindow {
     pub backdrop: Id,
     /// Its way to `rect`, if it is not there yet.
     pub motion: Option<Motion>,
+    /// How far a swipe has moved it sideways.
+    pub shift: i32,
     pub drawn: Drawn,
     /// It has not been given a place before.
     pub fresh: bool,
@@ -241,6 +244,8 @@ pub struct State {
 
     /// Pictures of windows that are going away.
     pub ghosts: Vec<Ghost>,
+    /// Changes along with the settings for blur.
+    pub blur_version: CommitCounter,
     pub backdrops: HashMap<OutputId, Option<Backdrop>>,
     /// Each output's workspace as of the last `sync`.
     pub shown_workspaces: HashMap<OutputId, WorkspaceId>,
@@ -263,8 +268,9 @@ pub struct State {
     pub captures: Vec<Capture>,
     pub workspace_watchers: Vec<Watcher>,
     pub xwayland: Option<XWayland>,
-    /// Fingers and distance of the touchpad swipe under way.
-    pub swipe: Option<(u32, Point<f64, Logical>)>,
+    /// The touchpad swipe under way, and the workspace it pulls in.
+    pub swipe: Option<Swipe>,
+    pub slide: Option<Slide>,
     /// A virtual keyboard has replaced the configured keymap.
     pub foreign_keymap: bool,
 
@@ -434,6 +440,8 @@ impl State {
             workspace_watchers: Vec::new(),
             xwayland: None,
             swipe: None,
+            slide: None,
+            blur_version: CommitCounter::default(),
             foreign_keymap: false,
             settings,
             mode: None,
@@ -537,24 +545,17 @@ impl State {
         self.plan_animations(&placements);
         self.stack = placements.iter().map(|p| p.window_id).collect();
         self.events_dirty = true;
-        let border = self.settings.current.border_width;
-        let tab_bar = self.settings.current.tab_bar_height;
         let focused = self.model.focused();
         if let Some(id) = focused {
             self.urgent.remove(&id);
         }
 
+        for place in &placements {
+            let tabs = self.model.tabs_of(place.window_id).map(|t| t.windows.clone());
+            self.put(place, tabs.unwrap_or_default());
+        }
         for (id, mapped) in &mut self.windows {
-            let place = placements.iter().find(|p| p.window_id == *id);
-            if let Some(place) = place {
-                (mapped.rect, mapped.kind) = (place.rect, place.kind);
-                mapped.output = place.output_id;
-                mapped.border_width = mapped.look.border_for(place.kind, border);
-                let tabs = self.model.tabs_of(*id).filter(|_| place.kind == WindowKind::Tiled);
-                mapped.tabs = tabs.map(|t| t.windows.clone()).unwrap_or_default();
-                mapped.tab_bar = if mapped.tabs.is_empty() { 0 } else { tab_bar };
-            }
-            mapped.visible = place.is_some();
+            mapped.visible = placements.iter().any(|p| p.window_id == *id);
             mapped.window.set_activated(focused == Some(*id));
             if let Some(toplevel) = mapped.window.toplevel() {
                 let c = mapped.content();
@@ -584,6 +585,17 @@ impl State {
     }
 
     /// Tells the pointer what is under it now that things may have moved.
+    /// Records where a window is, or would be.
+    pub fn put(&mut self, place: &Placement, tabs: Vec<WindowId>) {
+        let style = &self.settings.current;
+        let Some(mapped) = self.windows.get_mut(&place.window_id) else { return };
+        (mapped.rect, mapped.kind) = (place.rect, place.kind);
+        mapped.output = place.output_id;
+        mapped.border_width = mapped.look.border_for(place.kind, style.border_width);
+        mapped.tabs = if place.kind == WindowKind::Tiled { tabs } else { Vec::new() };
+        mapped.tab_bar = if mapped.tabs.is_empty() { 0 } else { style.tab_bar_height };
+    }
+
     pub fn refresh_pointer_focus(&mut self) {
         let Some(pointer) = self.seat.get_pointer().filter(|_| self.drag.is_none()) else {
             return;
@@ -717,6 +729,7 @@ impl State {
             look: Look::new(&rules),
             backdrop: Id::new(),
             motion: None,
+            shift: 0,
             drawn: Drawn::default(),
             fresh: true,
             listed,
@@ -728,6 +741,7 @@ impl State {
     /// Looks up the rules again after they may have changed. Only what can
     /// be seen changes; windows stay where they are.
     pub fn refresh_looks(&mut self) {
+        self.blur_version.increment();
         let look = |m: &MappedWindow| m.window.toplevel().map(|t| Look::new(&self.rules_for(t)));
         let looks: Vec<_> =
             self.windows.iter().filter_map(|(id, m)| Some((*id, look(m)?))).collect();

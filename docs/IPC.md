@@ -57,6 +57,7 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `output.focus` | `output_id` | |
 | `output.focus_direction` | `direction` | `focus-output DIR` |
 | `nested.set_outputs` | `numbers`, e.g. `[1,2]` | `nested-outputs [N...]` |
+| `nested.swipe` | `fingers`, `dx`, `end` | |
 
 `direction` is `left`, `right`, `up` or `down`. Commands without a
 `window_id` act on the focused window. `target` is one of
@@ -68,7 +69,8 @@ A window's `tabs` lists the windows sharing its tile, or is null. To show a
 particular tab, focus it.
 
 Output ids are not reused: a screen that is plugged in again has a new id but
-the same `name`. `nested.set_outputs` exists for testing in the nested backend.
+the same `name`. `nested.set_outputs` and `nested.swipe` exist for
+testing in the nested backend.
 
 `outcome` is `changed`; `unchanged` when valid but without effect, such as
 focusing past the last tile; or `requested` for close, which the client may

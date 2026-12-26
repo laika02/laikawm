@@ -107,9 +107,12 @@ screen stays blank and another lock program may take over. IPC is refused.
 
 Animations interpolate from the last drawn rectangle while the model, clients
 and input are already at the end. A closing window leaves a picture made of
-its last textures. Blur covers only the wallpaper and the layers on it: one
-copy per output, remade when they change, costs nothing while they stand
-still. Blurring other windows too would mean redrawing it with every frame.
+its last textures. A swipe shows the next workspace the same way: the model
+changes only when the fingers let go.
+
+Blur copies what has been drawn below an element, through Smithay's
+framebuffer effects, so it is redone only when something below changes. One
+blurred copy of the wallpaper per output remains as the cheaper `xray` choice.
 
 ## ADR-19: Hooks only run programs
 

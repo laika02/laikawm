@@ -137,6 +137,8 @@ fn effects_and_hooks() {
             hook event="locked" { exec "e"; }
             binds { Mod+N { night-light "toggle"; }; }
             window-rule { match app-id="x"; blur #false; }
+            layer-rule { match namespace="^waybar$"; match namespace="menu"; blur #true; }
+            layer-rule { match namespace="menu"; corner-radius 8; }
             "#,
         )
         .unwrap();
@@ -154,7 +156,12 @@ fn effects_and_hooks() {
     assert!(config.hooks[1].matches("locked", None));
     assert_eq!(config.rules_for("x", "").blur, Some(false));
 
+    assert_eq!(config.layer_look("waybar"), LayerLook { blur: true, corner_radius: 0 });
+    assert_eq!(config.layer_look("a-menu"), LayerLook { blur: true, corner_radius: 8 });
+    assert_eq!(config.layer_look("wallpaper"), LayerLook::default());
+
     for (text, message) in [
+        ("layer-rule { blur #true; }", "needs a 'match'"),
         ("animations { window-open { curve 2 0 1 1; }; }", "x1 y1 x2 y2"),
         ("animations { window-open { curve \"bouncy\"; }; }", "ease-out"),
         ("night-light { from \"20:00\"; }", "both 'from' and 'to'"),

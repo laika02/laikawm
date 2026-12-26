@@ -21,6 +21,7 @@ mod outputs;
 mod protocols;
 mod render;
 mod state;
+mod swipe;
 mod workspaces;
 mod xwayland;
 

@@ -12,7 +12,7 @@ import struct
 import time
 import zlib
 
-from harness import FOCUSED, center, main, rect_of, step, wait
+from harness import FOCUSED, UNFOCUSED, center, main, rect_of, step, wait
 
 HOOKS = """
 hook event="window-opened" app-id="^Alacritty$" { exec-sh "cat >> opened"; }
@@ -156,6 +156,62 @@ def animations(t):
     step("workspaces slide, closing windows fade, and then nothing is drawn")
 
 
+def swipes(t):
+    """Continues with SLOW animations. Window `a` fills workspace 1 with `b`."""
+    configure(t, SLOW.replace("workspace-switch { duration-ms 1500", "workspace-switch { duration-ms 300")
+              + '''gestures {
+        swipe-right fingers=3 { workspace-next; }
+        swipe-left fingers=3 { workspace-previous; }
+    }''')
+    swipe = lambda **params: t.ctl("raw", "nested.swipe", json.dumps({"fingers": 3} | params))
+    active = lambda: next(w["id"] for w in t.state()["workspaces"] if w["active"])
+    a = t.focused()
+    t.ctl("move-to-workspace", 2)
+    t.ctl("workspace", 2)
+    time.sleep(0.5)
+    t.ctl("workspace", 1)
+    [b] = [w for w in t.windows() if w["visible"]]
+    time.sleep(1.8)
+    left, middle = 9, 400
+    assert t.screenshot("still")(left, middle) == FOCUSED
+
+    # The picture goes where the fingers go: 105 of 350 units, 30% of the width.
+    for _ in range(3):
+        swipe(dx=35)
+
+    def edges(name):
+        pixel = t.screenshot(name)
+        return [x for x in range(1280) if pixel(x, middle) in (FOCUSED, UNFOCUSED)]
+
+    seen = wait("the picture to follow", lambda: (e := edges("tracked")) and 9 + 384 in e and e)
+    # Workspace 2 comes in from the left, though it is the next one.
+    assert active() == 1 and any(300 < x < 384 for x in seen), seen
+    swipe(dx=-35)
+    wait("the picture to follow back", lambda: 9 + 256 in edges("reversed"))
+    time.sleep(0.1)
+    swipe(dx=0)
+    time.sleep(0.1)
+    swipe(end=True)
+    assert active() == 1, "let go too early"
+    wait("return", lambda: t.screenshot("returned")(left, middle) == FOCUSED, 3)
+
+    for _ in range(5):
+        swipe(dx=35)
+    swipe(end=True)
+    assert active() == 2 and t.focused() == a
+    wait("arrival", lambda: t.screenshot("arrived")(left, middle) == FOCUSED, 3)
+    # No swipe to the left is bound from here but the one back.
+    for _ in range(5):
+        swipe(dx=-35)
+    swipe(end=True)
+    assert active() == 1 and t.focused() == b["id"]
+    t.ctl("workspace", 2)
+    t.ctl("move-to-workspace", 1)
+    t.ctl("workspace", 1)
+    t.settled(2)
+    step("swipes carry the workspace along, back, and over")
+
+
 def striped(path):
     row = b"\0" + b"".join((b"\xff" if x // STRIPE % 2 else b"\0") * 3 for x in range(1280))
     part = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
@@ -188,6 +244,27 @@ def blur(t):
 
     pixel = wait("blur", smooth)
     assert contrast(pixel, 400, 10) == 255, "the wallpaper itself stays sharp"
+    # A floating window over the stripes and an opaque tile's edge.
+    def over(extra):
+        return ("layout { gap-outer 40; }\nappearance { blur { enabled #true; radius 5; passes 3; "
+                f"{extra} }}; }}\n"
+                'window-rule { match title="^glass$"; floating #true; size 500 300; opacity 0.5; }\n')
+
+    configure(t, over(""))
+    title = "import sys; sys.stdout.write(chr(27) + ']0;glass' + chr(7)); sys.stdout.flush(); input()"
+    t.start("glass", ["alacritty", "--config-file", "/dev/null", "-T", "glass", "-e", "python3", "-c",
+                      title], **t.inner_env)
+    glass = t.settled(3)[-1]
+    x, y, w, h = rect_of(glass)
+    # The tiles are dark; the wallpaper behind them would be a medium grey.
+    spot = (x + w // 4, y + h - 30)
+    wait("tiles through glass", lambda: max(t.screenshot("glass")(*spot)) < 40)
+    configure(t, over("xray #true;"))
+    wait("only the wallpaper", lambda: 40 < t.screenshot("xray")(*spot)[0] < 200)
+    t.ctl("close", glass["id"])
+    t.settled(2)
+    step("floating windows blur what is really below them, or with xray the wallpaper")
+
     configure(t, config("blur #false;"))
     wait("no blur by rule", lambda: contrast(t.screenshot("sharp"), *inside) > 100)
     step("translucent windows blur the wallpaper, unless a rule says no")
@@ -207,6 +284,7 @@ def scenario(t):
     hooks(t)
     night(t)
     animations(t)
+    swipes(t)
     blur(t)
 
 

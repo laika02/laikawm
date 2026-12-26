@@ -81,12 +81,19 @@ uniform float alpha;
 varying vec2 v_coords;
 uniform vec2 reach;
 
+uniform vec2 inset;
+
+vec4 at(vec2 where) {
+    // Textures repeat; what is at one edge must not show at the other.
+    return texture2D(tex, clamp(where, inset, 1.0 - inset));
+}
+
 void main() {
-    vec4 sum = texture2D(tex, v_coords) * 4.0;
-    sum += texture2D(tex, v_coords - reach);
-    sum += texture2D(tex, v_coords + reach);
-    sum += texture2D(tex, v_coords + vec2(reach.x, -reach.y));
-    sum += texture2D(tex, v_coords - vec2(reach.x, -reach.y));
+    vec4 sum = at(v_coords) * 4.0;
+    sum += at(v_coords - reach);
+    sum += at(v_coords + reach);
+    sum += at(v_coords + vec2(reach.x, -reach.y));
+    sum += at(v_coords - vec2(reach.x, -reach.y));
     gl_FragColor = sum / 8.0 * alpha;
 }
 ";
@@ -97,15 +104,22 @@ varying vec2 v_coords;
 uniform vec2 reach;
 uniform vec3 adjust;
 
+uniform vec2 inset;
+
+vec4 at(vec2 where) {
+    // Textures repeat; what is at one edge must not show at the other.
+    return texture2D(tex, clamp(where, inset, 1.0 - inset));
+}
+
 void main() {
-    vec4 sum = texture2D(tex, v_coords + vec2(-reach.x * 2.0, 0.0));
-    sum += texture2D(tex, v_coords + vec2(-reach.x, reach.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(0.0, reach.y * 2.0));
-    sum += texture2D(tex, v_coords + vec2(reach.x, reach.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(reach.x * 2.0, 0.0));
-    sum += texture2D(tex, v_coords + vec2(reach.x, -reach.y)) * 2.0;
-    sum += texture2D(tex, v_coords + vec2(0.0, -reach.y * 2.0));
-    sum += texture2D(tex, v_coords + vec2(-reach.x, -reach.y)) * 2.0;
+    vec4 sum = at(v_coords + vec2(-reach.x * 2.0, 0.0));
+    sum += at(v_coords + vec2(-reach.x, reach.y)) * 2.0;
+    sum += at(v_coords + vec2(0.0, reach.y * 2.0));
+    sum += at(v_coords + vec2(reach.x, reach.y)) * 2.0;
+    sum += at(v_coords + vec2(reach.x * 2.0, 0.0));
+    sum += at(v_coords + vec2(reach.x, -reach.y)) * 2.0;
+    sum += at(v_coords + vec2(0.0, -reach.y * 2.0));
+    sum += at(v_coords + vec2(-reach.x, -reach.y)) * 2.0;
     vec3 color = sum.rgb / 12.0 * adjust.x;
     color = (color - 0.5) * adjust.y + 0.5;
     color = mix(vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))), color, adjust.z);
@@ -118,7 +132,7 @@ void main() {
 pub struct Shaders {
     pub shrink: GlesTexProgram,
     pub grow: GlesTexProgram,
-    surface: GlesTexProgram,
+    pub surface: GlesTexProgram,
     frame: GlesPixelProgram,
 }
 
@@ -133,11 +147,17 @@ impl Shaders {
              uniform sampler2D tex;\n#endif\n{ROUNDED}{body}"
             )
         };
-        let shrink = renderer
-            .compile_custom_texture_shader(textured(SHRINK), &[name("reach", UniformType::_2f)])?;
+        let shrink = renderer.compile_custom_texture_shader(
+            textured(SHRINK),
+            &[name("reach", UniformType::_2f), name("inset", UniformType::_2f)],
+        )?;
         let grow = renderer.compile_custom_texture_shader(
             textured(GROW),
-            &[name("reach", UniformType::_2f), name("adjust", UniformType::_3f)],
+            &[
+                name("reach", UniformType::_2f),
+                name("inset", UniformType::_2f),
+                name("adjust", UniformType::_3f),
+            ],
         )?;
         let surface = renderer.compile_custom_texture_shader(
             textured(SURFACE),
@@ -253,7 +273,7 @@ impl Styled {
 
 /// What the surface shader needs to know to cut `window` out of a texture of
 /// which `src` is shown at `dst`.
-fn rounding(
+pub fn rounding(
     texture: Size<f64, Buffer>,
     src: Rectangle<f64, Buffer>,
     dst: Rectangle<i32, Physical>,

@@ -7,6 +7,7 @@ use kdl::{KdlDocument, KdlNode, KdlValue};
 use regex::Regex;
 use wm_core::{Axis, Command, Direction, LayoutParams, WorkspaceId};
 
+use crate::effects::LayerRule;
 use crate::{
     Action, Animation, Animations, Bind, Binds, Blur, Color, Config, Curve, Error, Hook, Key,
     Keyboard, Match, ModKey, NightLight, NightMode, OutputConfig, Pointer, Rule, RuleEffect,
@@ -32,6 +33,7 @@ pub fn base() -> Config {
         shadow: Shadow { radius: 0, focused: [0.0; 4], unfocused: [0.0; 4] },
         blur: Blur {
             enabled: false,
+            xray: false,
             radius: 3.0,
             passes: 2,
             brightness: 1.0,
@@ -47,6 +49,7 @@ pub fn base() -> Config {
         },
         night_light: NightLight { temperature: 4000, schedule: None },
         hooks: Vec::new(),
+        layer_rules: Vec::new(),
         tab_bar_height: 0,
         tab_active: [1.0; 4],
         tab_inactive: [0.5, 0.5, 0.5, 1.0],
@@ -331,6 +334,7 @@ impl Source<'_> {
         for n in self.block(node)? {
             match n.name().value() {
                 "enabled" => blur.enabled = self.boolean(n)?,
+                "xray" => blur.xray = self.boolean(n)?,
                 "radius" => blur.radius = self.float(n, 0.5, 20.0)?,
                 "passes" => blur.passes = self.int(n, 1, 6)?,
                 "brightness" => blur.brightness = self.float(n, 0.0, 2.0)?,
@@ -340,6 +344,34 @@ impl Source<'_> {
             }
         }
         Ok(())
+    }
+
+    fn layer_rule(&self, node: &KdlNode) -> Result<LayerRule> {
+        let mut rule = LayerRule { matches: Vec::new(), blur: None, corner_radius: None };
+        for n in self.block(node)? {
+            match n.name().value() {
+                "match" => {
+                    let pattern = match n.entries() {
+                        [e] if e.name().is_some_and(|n| n.value() == "namespace") => {
+                            e.value().as_string()
+                        }
+                        _ => None,
+                    };
+                    let pattern =
+                        pattern.ok_or_else(|| self.error(n, "match by namespace=\"...\""))?;
+                    let regex = Regex::new(pattern)
+                        .map_err(|e| self.error(n, format!("bad pattern: {e}")))?;
+                    rule.matches.push(regex);
+                }
+                "blur" => rule.blur = Some(self.boolean(n)?),
+                "corner-radius" => rule.corner_radius = Some(self.int(n, 0, 100)?),
+                _ => return Err(self.unknown(n, "layer-rule")),
+            }
+        }
+        if rule.matches.is_empty() {
+            return Err(self.error(node, "'layer-rule' needs a 'match'"));
+        }
+        Ok(rule)
     }
 
     fn animations(&self, animations: &mut Animations, node: &KdlNode) -> Result<()> {
@@ -755,6 +787,7 @@ impl Source<'_> {
                     let nodes = node.children().map_or(&[][..], |c| c.nodes());
                     self.binds(nodes, config.modes.entry(name.to_string()).or_default())?;
                 }
+                "layer-rule" => config.layer_rules.push(self.layer_rule(node)?),
                 "window-rule" => config.rules.push(self.rule(node)?),
                 _ => return Err(self.unknown(node, "the configuration")),
             }
