@@ -160,19 +160,23 @@ or switching to another console takes the tint off. Nested sessions keep track o
 ## Profiler
 
 `profiler on` (or `off`, the default) shows a panel in the lower right corner
-of each screen, about the last 240 frames:
+of each screen, about the last 240 frames. `profiler counters` collects the
+same timings and per-output/capture counters for `laikactl profile` without
+drawing the panel overlay (avoiding extra rendering and direct-scanout
+interference):
 
 - **fps**: frames in the last second in which something was drawn. Nothing is
   drawn while nothing changes, so a low number is normal.
 - **CPU**, **GPU**: time per frame, average and longest. **Blur** is the part
   of the GPU time spent on live blur, without the shared blur of the wallpaper.
   Times longer than a refresh are red.
-- **late**: frames that missed a refresh. Always 0 in nested sessions, which
-  also have a single panel for all their outputs.
+- **late**: native frames whose preparation-to-page-flip callback took more
+  than 1.5 refresh intervals. Nested sessions do not measure this and use one
+  panel for all their outputs.
 - The graph shows the CPU and GPU time of the last 120 frames. The dashed line
   is the time between two refreshes; frames above it or late are red.
 
-`laikactl profile` prints the same with 95th percentiles, and `prepare_ms`,
+`laikactl profile` also reports p50, p95 and p99 timings and `prepare_ms`,
 the part of the CPU time spent before drawing. The panel changes at most twice
 a second and only when something else is drawn too. It costs a little itself,
 and is visible in screenshots. GPU times need `GL_EXT_disjoint_timer_query`.

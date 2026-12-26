@@ -148,7 +148,9 @@ impl Piece {
         content: Point<i32, Physical>,
         scale: Scale<f64>,
     ) -> Option<Self> {
-        let WaylandSurfaceTexture::Texture(texture) = element.texture() else { return None };
+        let WaylandSurfaceTexture::Texture(texture) = element.texture() else {
+            return None;
+        };
         let mut rect = element.geometry(scale);
         rect.loc -= content;
         let (src, transform) = (element.src(), element.transform());
@@ -193,7 +195,7 @@ impl Piece {
             window,
             radius,
             alpha,
-            solid: false,
+            opaque: false,
         }
     }
 }
@@ -202,7 +204,9 @@ impl MappedWindow {
     /// Where to draw the window now, and how opaque.
     pub fn visual(&self, now: Instant) -> (Rect, f32) {
         let to = shifted(self.rect, self.shift);
-        let Some(m) = &self.motion else { return (to, 1.0) };
+        let Some(m) = &self.motion else {
+            return (to, 1.0);
+        };
         let at = progress(m.start, &m.animation, now);
         (between(m.from, to, at), mix(m.fade, 1.0, at))
     }
@@ -213,7 +217,9 @@ impl MappedWindow {
         let content = self.content();
         let target = Size::<i32, Logical>::from((content.w, content.h));
         let mut out = Contents { stretch: Scale::from(1.0), rest: Vec::new() };
-        let Some(motion) = &mut self.motion else { return out };
+        let Some(motion) = &mut self.motion else {
+            return out;
+        };
         let Some(old) = &mut motion.old else {
             // It opens or slides, and is as large as it will be.
             let part = |to: i32, from: i32| to as f64 / from.max(1) as f64;
@@ -363,8 +369,12 @@ impl State {
         let now = Instant::now();
         let animation = self.settings.current.animations.workspace_switch;
         for id in guests {
-            let Some(mapped) = self.windows.get(id) else { continue };
-            let Some(mut ghost) = Ghost::of(*id, mapped, now, animation, Some(0)) else { continue };
+            let Some(mapped) = self.windows.get(id) else {
+                continue;
+            };
+            let Some(mut ghost) = Ghost::of(*id, mapped, now, animation, Some(0)) else {
+                continue;
+            };
             // As if it had been there when they took hold.
             ghost.output = output;
             ghost.from = shifted(ghost.from, -moved);

@@ -109,6 +109,7 @@ use crate::{
     profiler::Profiler,
     prompt::Prompt,
     swipe::{Slide, Swipe},
+    wallpaper::WallpaperRing,
     workspaces::Watcher,
     xwayland::XWayland,
 };
@@ -235,6 +236,7 @@ pub struct State {
     pub windows: BTreeMap<WindowId, MappedWindow>,
     /// Visible windows, bottom to top.
     pub stack: Vec<WindowId>,
+    pub render_stack: Vec<WindowId>,
     /// A layer surface the user clicked to type into.
     pub focused_layer: Option<LayerSurface>,
     pub unmapped: Vec<UnmappedWindow>,
@@ -254,6 +256,8 @@ pub struct State {
     /// Changes along with the settings for blur.
     pub blur_version: CommitCounter,
     pub backdrops: HashMap<OutputId, Option<Backdrop>>,
+    /// Per-output ping-pong SHM texture ring for animated wallpapers.
+    pub wallpapers: HashMap<OutputId, WallpaperRing>,
     /// Each output's workspace as of the last `sync`.
     pub shown_workspaces: HashMap<OutputId, WorkspaceId>,
     /// The next change of places is not to be animated.
@@ -426,6 +430,7 @@ impl State {
             model: Model::new(settings.current.layout),
             windows: BTreeMap::new(),
             stack: Vec::new(),
+            render_stack: Vec::new(),
             focused_layer: None,
             unmapped: Vec::new(),
             drag: None,
@@ -440,6 +445,7 @@ impl State {
             prompt: None,
             ghosts: Vec::new(),
             backdrops: HashMap::new(),
+            wallpapers: HashMap::new(),
             shown_workspaces: HashMap::new(),
             snap: false,
             resizing: false,
@@ -541,6 +547,10 @@ impl State {
         if let Err(e) = self.display_handle.flush_clients() {
             tracing::warn!("flushing clients: {e}");
         }
+        // While frames are in flight waiting for VBlank, pre-upload newly
+        // committed full-frame SHM wallpapers into idle ring slots so they
+        // stay off the post-VBlank critical path.
+        self.preupload_wallpapers();
     }
 
     // --- model <-> surfaces ------------------------------------------------
@@ -614,7 +624,9 @@ impl State {
     /// Records where a window is, or would be.
     pub fn put(&mut self, place: &Placement, tabs: Vec<WindowId>) {
         let style = &self.settings.current;
-        let Some(mapped) = self.windows.get_mut(&place.window_id) else { return };
+        let Some(mapped) = self.windows.get_mut(&place.window_id) else {
+            return;
+        };
         (mapped.rect, mapped.kind) = (place.rect, place.kind);
         mapped.output = place.output_id;
         mapped.border_width = mapped.look.border_for(place.kind, style.border_width);
@@ -644,7 +656,9 @@ impl State {
     /// window is on no screen and nobody waits to capture it. What brings a
     /// window into sight asks for a frame itself.
     pub fn is_out_of_sight(&self, surface: &WlSurface) -> bool {
-        let Some(id) = self.window_id(surface) else { return false };
+        let Some(id) = self.window_id(surface) else {
+            return false;
+        };
         !self.windows[&id].visible
             && self.slide.as_ref().is_none_or(|s| !s.guests.contains(&id))
             && self.captures.iter().all(|c| !c.is_waiting())

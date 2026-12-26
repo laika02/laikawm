@@ -79,6 +79,10 @@ pub fn init(handle: &LoopHandle<'static, State>, outputs: u32) -> Result<Nested>
 }
 
 impl Nested {
+    pub fn is_redraw_queued(&self) -> bool {
+        self.redraw_queued
+    }
+
     pub fn queue_redraw(&mut self) {
         if !self.redraw_queued {
             self.redraw_queued = true;
@@ -119,7 +123,9 @@ impl State {
 
     /// Fits the outputs to the window and to `connected`.
     pub fn arrange_nested_outputs(&mut self) {
-        let Some(nested) = self.backend.nested() else { return };
+        let Some(nested) = self.backend.nested() else {
+            return;
+        };
         let window = &nested.window;
         let scale = window.scale_factor();
         nested.damage_tracker = OutputDamageTracker::new(window.window_size(), scale, TRANSFORM);
@@ -182,16 +188,24 @@ impl State {
         }
         self.settle_animations();
         let ids: Vec<_> = self.screens.iter().map(|s| s.id).collect();
+        let primary_name = self.screens.first().map(|s| s.output.name());
         if let Some(profiler) = &mut self.profiler {
+            if let Some(name) = &primary_name {
+                profiler.record_attempt(name);
+            }
             profiler.begin(self.backend.renderer());
         }
         let result = self.render_nested();
         // The host does not say how often it refreshes, nor when.
-        if let (Some(profiler), Ok(true), Some(screen)) =
-            (&mut self.profiler, &result, self.screens.first())
-        {
-            let refresh = Duration::from_micros(16_667);
-            profiler.end(self.backend.renderer(), &screen.output.name(), refresh);
+        if let (Some(profiler), Some(name)) = (&mut self.profiler, primary_name.as_deref()) {
+            match &result {
+                Ok(true) => {
+                    let refresh = Duration::from_micros(16_667);
+                    profiler.end(self.backend.renderer(), name, refresh);
+                }
+                Ok(false) => profiler.record_unchanged(name),
+                Err(_) => profiler.record_failed(name),
+            }
         }
         match &result {
             Ok(true) => {
@@ -207,7 +221,9 @@ impl State {
             // Nothing was presented, so nothing paces us: answer frame
             // callbacks one refresh later, or clients would spin.
             Ok(false) => {
-                let Some(nested) = self.backend.nested() else { return };
+                let Some(nested) = self.backend.nested() else {
+                    return;
+                };
                 if !std::mem::replace(&mut nested.frame_timer_armed, true) {
                     let timer = Timer::from_duration(Duration::from_micros(16_667));
                     let armed = self.loop_handle.insert_source(timer, move |_, _, state| {

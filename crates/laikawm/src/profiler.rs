@@ -94,7 +94,9 @@ impl Gpu {
             if ready == 0 {
                 break;
             }
-            let Some(done) = self.waiting.pop_front() else { break };
+            let Some(done) = self.waiting.pop_front() else {
+                break;
+            };
             let read = |query| {
                 let mut time = 0;
                 // SAFETY: as above. Earlier queries are ready before later ones.
@@ -143,6 +145,30 @@ struct Sample {
     late: bool,
 }
 
+/// Per-output lifetime counters, independent of the rolling 240-frame window.
+#[derive(Default, Clone, Copy)]
+pub struct OutputCounters {
+    pub redraw_requests: u64,
+    pub attempts: u64,
+    pub unchanged: u64,
+    pub presented: u64,
+    pub failed: u64,
+    pub late_total: u64,
+    pub direct_scanout: u64,
+    pub composed: u64,
+    pub hardware_cursor: u64,
+}
+
+/// Capture pipeline counters across all sessions.
+#[derive(Default, Clone, Copy)]
+pub struct CaptureCounters {
+    pub requests: u64,
+    pub served_shm: u64,
+    pub served_dmabuf: u64,
+    pub unchanged: u64,
+    pub failed: u64,
+}
+
 #[derive(Default)]
 struct Track {
     samples: VecDeque<Sample>,
@@ -152,6 +178,7 @@ struct Track {
     /// Started, but not on the screen yet.
     flying: Option<Instant>,
     panel: Option<Panel>,
+    counters: OutputCounters,
 }
 
 struct Panel {
@@ -166,26 +193,35 @@ pub struct Profiler {
     tracks: HashMap<String, Track>,
     start: Option<Instant>,
     prepared: Option<Instant>,
+    show_panel: bool,
+    pub capture: CaptureCounters,
 }
 
 struct Summary {
     average: f64,
+    p50: f64,
     p95: f64,
+    p99: f64,
     max: f64,
 }
 
 fn summary(values: impl Iterator<Item = f64>) -> Option<Summary> {
     let mut all: Vec<f64> = values.collect();
     all.sort_by(f64::total_cmp);
-    let max = *all.last()?;
-    let p95 = all[(all.len() - 1) * 95 / 100];
-    Some(Summary { average: all.iter().sum::<f64>() / all.len() as f64, p95, max })
+    let last = all.len().checked_sub(1)?;
+    let max = all[last];
+    let p50 = all[last * 50 / 100];
+    let p95 = all[last * 95 / 100];
+    let p99 = all[last * 99 / 100];
+    Some(Summary { average: all.iter().sum::<f64>() / all.len() as f64, p50, p95, p99, max })
 }
 
 impl Track {
     /// Frames in the second up to the last one.
     fn fps(&self) -> usize {
-        let Some(last) = self.samples.back() else { return 0 };
+        let Some(last) = self.samples.back() else {
+            return 0;
+        };
         let recent = |s: &&Sample| last.at.duration_since(s.at) < Duration::from_secs(1);
         self.samples.iter().rev().take_while(recent).count()
     }
@@ -208,7 +244,7 @@ impl Track {
 }
 
 impl Profiler {
-    fn new(renderer: &mut GlesRenderer) -> Self {
+    fn new(renderer: &mut GlesRenderer, show_panel: bool) -> Self {
         let supported = renderer.with_context(|gl| {
             // SAFETY: a static string, or null.
             let all = unsafe { gl.GetString(ffi::EXTENSIONS) };
@@ -218,9 +254,47 @@ impl Profiler {
                     .to_string_lossy()
                     .contains("GL_EXT_disjoint_timer_query")
         });
-        let out = Self::default();
+        let out = Self { show_panel, ..Self::default() };
         out.probe.0.borrow_mut().supported = supported.unwrap_or(false);
         out
+    }
+
+    pub fn set_show_panel(&mut self, show_panel: bool) {
+        self.show_panel = show_panel;
+    }
+
+    pub fn record_redraw_request(&mut self, output: &str) {
+        self.tracks.entry(output.to_string()).or_default().counters.redraw_requests += 1;
+    }
+
+    pub fn record_attempt(&mut self, output: &str) {
+        self.tracks.entry(output.to_string()).or_default().counters.attempts += 1;
+    }
+
+    pub fn record_unchanged(&mut self, output: &str) {
+        self.start = None;
+        self.prepared = None;
+        self.probe.0.borrow_mut().give_up_open();
+        self.tracks.entry(output.to_string()).or_default().counters.unchanged += 1;
+    }
+
+    pub fn record_failed(&mut self, output: &str) {
+        self.start = None;
+        self.prepared = None;
+        self.probe.0.borrow_mut().give_up_open();
+        self.tracks.entry(output.to_string()).or_default().counters.failed += 1;
+    }
+
+    pub fn record_planes(&mut self, output: &str, direct_scanout: bool, hardware_cursor: bool) {
+        let counters = &mut self.tracks.entry(output.to_string()).or_default().counters;
+        if direct_scanout {
+            counters.direct_scanout += 1;
+        } else {
+            counters.composed += 1;
+        }
+        if hardware_cursor {
+            counters.hardware_cursor += 1;
+        }
     }
 
     pub fn probe(&self) -> Option<Probe> {
@@ -256,10 +330,13 @@ impl Profiler {
     /// The frame is on its way. Only the native backend learns when it is
     /// `shown`.
     pub fn end(&mut self, renderer: &mut GlesRenderer, output: &str, refresh: Duration) {
-        let Some(start) = self.start.take() else { return };
+        let Some(start) = self.start.take() else {
+            return;
+        };
         let track = self.tracks.entry(output.to_string()).or_default();
         track.refresh = refresh.as_secs_f64() * 1e3;
         track.count += 1;
+        track.counters.presented += 1;
         track.flying = Some(start);
         let frame = track.count;
         let since = |end: Instant| (end - start).as_secs_f64() * 1e3;
@@ -292,9 +369,16 @@ impl Profiler {
     }
 
     pub fn shown(&mut self, output: &str) {
-        let Some(track) = self.tracks.get_mut(output) else { return };
-        let Some(start) = track.flying.take() else { return };
+        let Some(track) = self.tracks.get_mut(output) else {
+            return;
+        };
+        let Some(start) = track.flying.take() else {
+            return;
+        };
         let late = start.elapsed().as_secs_f64() * 1e3 > LATE * track.refresh;
+        if late {
+            track.counters.late_total += 1;
+        }
         if let Some(sample) = track.samples.back_mut() {
             sample.late = late;
         }
@@ -317,12 +401,19 @@ impl Profiler {
         let numbers = |s: Option<Summary>| {
             let round = |v: f64| (v * 100.0).round() / 100.0;
             s.map(|s| {
-                json!({ "average": round(s.average), "p95": round(s.p95), "max": round(s.max) })
+                json!({
+                    "average": round(s.average),
+                    "p50": round(s.p50),
+                    "p95": round(s.p95),
+                    "p99": round(s.p99),
+                    "max": round(s.max),
+                })
             })
         };
         let mut names: Vec<_> = self.tracks.iter().collect();
         names.sort_by_key(|(name, _)| *name);
         let outputs = names.into_iter().map(|(name, track)| {
+            let c = track.counters;
             json!({
                 "output": name,
                 "frames": track.samples.len(),
@@ -333,9 +424,30 @@ impl Profiler {
                 "prepare_ms": numbers(summary(track.samples.iter().map(|s| s.prepare))),
                 "gpu_ms": numbers(track.gpu()),
                 "blur_gpu_ms": numbers(track.blur()),
+                "counters": {
+                    "redraw_requests": c.redraw_requests,
+                    "attempts": c.attempts,
+                    "unchanged": c.unchanged,
+                    "presented": c.presented,
+                    "failed": c.failed,
+                    "late_total": c.late_total,
+                    "direct_scanout": c.direct_scanout,
+                    "composed": c.composed,
+                    "hardware_cursor": c.hardware_cursor,
+                },
             })
         });
-        json!({ "outputs": outputs.collect::<Vec<_>>() })
+        let cap = self.capture;
+        json!({
+            "outputs": outputs.collect::<Vec<_>>(),
+            "capture": {
+                "requests": cap.requests,
+                "served_shm": cap.served_shm,
+                "served_dmabuf": cap.served_dmabuf,
+                "unchanged": cap.unchanged,
+                "failed": cap.failed,
+            },
+        })
     }
 
     /// The panel for an output, in its lower right corner.
@@ -347,6 +459,9 @@ impl Profiler {
         scale: f64,
         colors: Colors,
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+        if !self.show_panel {
+            return None;
+        }
         let track = self.tracks.get_mut(output)?;
         let zoom = scale.ceil().max(1.0) as i32;
         let size = (WIDTH * zoom, HEIGHT * zoom);
@@ -500,9 +615,13 @@ impl State {
     /// Starts or stops it, as configured.
     pub fn apply_profiler(&mut self) {
         let on = self.settings.current.profiler;
-        if on && self.profiler.is_none() {
-            self.profiler = Some(Profiler::new(self.backend.renderer()));
-        } else if !on && let Some(mut old) = self.profiler.take() {
+        let show_panel = self.settings.current.profiler_panel;
+        if on {
+            match &mut self.profiler {
+                Some(profiler) => profiler.set_show_panel(show_panel),
+                None => self.profiler = Some(Profiler::new(self.backend.renderer(), show_panel)),
+            }
+        } else if let Some(mut old) = self.profiler.take() {
             old.stop(self.backend.renderer());
         }
         self.queue_redraw();
@@ -516,8 +635,27 @@ mod tests {
     #[test]
     fn numbers_and_panel() {
         let s = summary((1..=100).map(f64::from)).unwrap();
-        assert_eq!((s.average, s.p95, s.max), (50.5, 95.0, 100.0));
+        assert_eq!((s.average, s.p50, s.p95, s.p99, s.max), (50.5, 50.0, 95.0, 99.0, 100.0));
         assert!(summary(std::iter::empty()).is_none());
+
+        let mut profiler = Profiler::default();
+        profiler.record_redraw_request("eDP-1");
+        profiler.record_attempt("eDP-1");
+        profiler.record_unchanged("eDP-1");
+        profiler.record_attempt("eDP-1");
+        profiler.record_planes("eDP-1", true, true);
+        profiler.capture.requests += 2;
+        profiler.capture.served_shm += 1;
+        profiler.capture.unchanged += 1;
+        let report = profiler.report();
+        let c = &report["outputs"][0]["counters"];
+        assert_eq!(c["redraw_requests"], 1);
+        assert_eq!(c["attempts"], 2);
+        assert_eq!(c["unchanged"], 1);
+        assert_eq!(c["direct_scanout"], 1);
+        assert_eq!(c["hardware_cursor"], 1);
+        assert_eq!(report["capture"]["served_shm"], 1);
+        assert_eq!(report["capture"]["unchanged"], 1);
 
         let mut track = Track { refresh: 10.0, ..Track::default() };
         let now = Instant::now();

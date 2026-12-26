@@ -44,7 +44,13 @@ use smithay::{
 use smithay_drm_extras::{display_info, drm_scanner::DrmScanner};
 use wm_config::{OutputConfig, Pointer};
 
-use crate::{outputs::Identity, render::OutputElement, state::State};
+use wm_core::OutputId;
+
+use crate::{
+    outputs::{Identity, Screen},
+    render::OutputElement,
+    state::State,
+};
 
 /// 10-bit formats would leave client buffers of the common 8-bit formats
 /// ineligible for direct scanout.
@@ -204,6 +210,18 @@ impl Native {
         self.active && self.powered
     }
 
+    /// Outputs currently waiting on a page flip with another frame already wanted.
+    pub fn outputs_pending_preupload(&self, screens: &[Screen]) -> Vec<OutputId> {
+        screens
+            .iter()
+            .filter(|screen| {
+                let name = screen.output.name();
+                self.monitors.values().any(|m| m.name == name && m.flipping && m.wanted)
+            })
+            .map(|screen| screen.id)
+            .collect()
+    }
+
     pub fn queue_redraw(&mut self) {
         for monitor in self.monitors.values_mut() {
             monitor.wanted = true;
@@ -250,7 +268,9 @@ impl Native {
 
     /// Sets the red, green and blue tables, given one after the other.
     pub fn set_gamma(&self, output: &str, table: &[u16]) -> std::io::Result<()> {
-        let Some(crtc) = self.crtc_of(output) else { return Ok(()) };
+        let Some(crtc) = self.crtc_of(output) else {
+            return Ok(());
+        };
         let size = table.len() / 3;
         let (red, rest) = table.split_at(size);
         let (green, blue) = rest.split_at(size);
@@ -386,7 +406,9 @@ impl State {
         }
 
         // Take down what is gone, disabled or moved to another pipe.
-        let Some(native) = self.backend.native() else { return };
+        let Some(native) = self.backend.native() else {
+            return;
+        };
         let stale: Vec<_> = native
             .monitors
             .iter()
@@ -483,7 +505,9 @@ impl State {
             };
             native.monitors.insert(crtc, monitor);
         }
-        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else {
+            return Ok(());
+        };
         let result = monitor.drm.with_compositor(|c| {
             let supported = c.vrr_supported(info.handle())?;
             if vrr && supported == VrrSupport::NotSupported {
@@ -514,7 +538,9 @@ impl State {
     /// Applies changed settings for input devices and displays.
     pub fn reconfigure_hardware(&mut self) {
         let config = &self.settings.current;
-        let Some(native) = self.backend.native() else { return };
+        let Some(native) = self.backend.native() else {
+            return;
+        };
         for device in &mut native.devices {
             configure_device(device, &config.touchpad, &config.mouse);
         }
@@ -535,7 +561,9 @@ impl State {
 
     fn session_resumed(&mut self) {
         tracing::info!("session resumed");
-        let Some(native) = self.backend.native() else { return };
+        let Some(native) = self.backend.native() else {
+            return;
+        };
         if native.libinput.resume().is_err() {
             tracing::error!("cannot take back the input devices");
         }
@@ -592,6 +620,9 @@ impl State {
             if let Some(index) = index
                 && let Err(e) = self.draw_monitor(crtc, index)
             {
+                if let Some(profiler) = &mut self.profiler {
+                    profiler.record_failed(&name);
+                }
                 tracing::warn!("drawing on {name}: {e:#}");
                 self.retry_later();
             }
@@ -617,6 +648,7 @@ impl State {
 
     fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
         if let Some(profiler) = &mut self.profiler {
+            profiler.record_attempt(&self.screens[index].output.name());
             profiler.begin(self.backend.renderer());
         }
         let elements = self.output_elements(index, (0, 0).into(), true);
@@ -626,8 +658,12 @@ impl State {
         let background = self.clear_color();
         let locked = self.lock.is_active();
         let id = self.screens[index].id;
-        let Some(native) = self.backend.native() else { return Ok(()) };
-        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        let Some(native) = self.backend.native() else {
+            return Ok(());
+        };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else {
+            return Ok(());
+        };
         monitor.wanted = false;
 
         let flags =
@@ -636,6 +672,8 @@ impl State {
             .drm
             .render_frame(&mut native.renderer, &elements, background, flags)
             .map_err(|e| anyhow!("render: {e}"))?;
+        let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
+        let hardware_cursor = frame.cursor_element.is_some();
         // Displays that take no fence must not see a half-finished image.
         if frame.needs_sync()
             && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
@@ -644,6 +682,9 @@ impl State {
         }
         let (unchanged, states) = (frame.is_empty, frame.states);
         if unchanged {
+            if let Some(profiler) = &mut self.profiler {
+                profiler.record_unchanged(&monitor.name);
+            }
             // Nothing will be flipped, so nothing paces us: answer frame
             // callbacks one refresh later, or clients would spin.
             if !std::mem::replace(&mut monitor.pacing, true) {
@@ -670,14 +711,19 @@ impl State {
             return Ok(());
         }
         let feedback = self.presentation_feedback(index, &states);
-        let Some(native) = self.backend.native() else { return Ok(()) };
-        let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
+        let Some(native) = self.backend.native() else {
+            return Ok(());
+        };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else {
+            return Ok(());
+        };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
         (monitor.flipping, monitor.flipping_locked) = (true, locked);
         if let Some(profiler) = &mut self.profiler {
             let millihertz = mode_of(monitor.mode).refresh.max(1000);
             let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
             let name = monitor.name.clone();
+            profiler.record_planes(&name, direct_scanout, hardware_cursor);
             profiler.end(self.backend.renderer(), &name, refresh);
         }
         self.send_frames(id);
@@ -687,8 +733,12 @@ impl State {
     /// The hardware now shows the frame queued last.
     fn page_flipped(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
         let now = self.clock.now();
-        let Some(native) = self.backend.native() else { return };
-        let Some(monitor) = native.monitors.get_mut(&crtc) else { return };
+        let Some(native) = self.backend.native() else {
+            return;
+        };
+        let Some(monitor) = native.monitors.get_mut(&crtc) else {
+            return;
+        };
         monitor.flipping = false;
         let locked = std::mem::take(&mut monitor.flipping_locked);
         match monitor.drm.frame_submitted() {

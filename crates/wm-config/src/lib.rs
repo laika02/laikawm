@@ -157,8 +157,10 @@ pub struct Config {
     pub animations: Animations,
     pub night_light: NightLight,
     pub hooks: Vec<Hook>,
-    /// Whether to measure and show how long frames take.
+    /// Whether to measure how long frames take.
     pub profiler: bool,
+    /// Whether to draw the profiler panel on screen (`profiler on` vs `profiler counters`).
+    pub profiler_panel: bool,
     layer_rules: Vec<effects::LayerRule>,
     pub tab_bar_height: i32,
     pub tab_active: Color,

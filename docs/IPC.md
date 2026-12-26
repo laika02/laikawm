@@ -77,6 +77,14 @@ testing in the nested backend.
 focusing past the last tile; or `requested` for close, which the client may
 refuse.
 
+## Profiler
+
+With `profiler on` or `profiler counters`, `profiler.get` reports frame timings
+and counters by output, plus shared-memory and DMA-BUF capture counts. Timing
+summaries may be null until samples are available. Counters accumulate while
+profiling is enabled. Native plane counters describe submitted frames. Nested
+sessions cannot measure KMS presentation or plane assignment.
+
 ## Several changes at once
 
 `layout.batch` takes up to 256 commands of the kinds `window.*`, `layout.*`,

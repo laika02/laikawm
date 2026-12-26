@@ -146,6 +146,9 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        if let Some(profiler) = &mut self.profiler {
+            profiler.capture.requests += 1;
+        }
         match self.captures.iter_mut().find(|c| c.session == *session) {
             Some(capture) => {
                 capture.waiting = Some(frame);
@@ -267,12 +270,18 @@ impl State {
         let changed = capture.changes.damage_output(1, &elements);
         let unchanged = matches!(changed, Ok((None, _)));
         if unchanged && !capture.fresh {
+            if let Some(profiler) = &mut self.profiler {
+                profiler.capture.unchanged += 1;
+            }
             return;
         }
-        let Some(frame) = capture.waiting.take() else { return };
+        let Some(frame) = capture.waiting.take() else {
+            return;
+        };
         capture.fresh = false;
         let buffer = frame.buffer();
-        let result = if is_shm(&buffer) {
+        let shm = is_shm(&buffer);
+        let result = if shm {
             let (renderer, size) = (self.backend.renderer(), capture.size);
             // Taken, so that none is left after an error.
             let canvas = match capture.canvas.take() {
@@ -295,8 +304,20 @@ impl State {
             }
         };
         match result {
-            Ok(()) => frame.success(Transform::Normal, None, self.clock.now()),
+            Ok(()) => {
+                if let Some(profiler) = &mut self.profiler {
+                    if shm {
+                        profiler.capture.served_shm += 1;
+                    } else {
+                        profiler.capture.served_dmabuf += 1;
+                    }
+                }
+                frame.success(Transform::Normal, None, self.clock.now());
+            }
             Err(e) => {
+                if let Some(profiler) = &mut self.profiler {
+                    profiler.capture.failed += 1;
+                }
                 tracing::warn!("capture: {e:#}");
                 frame.fail(CaptureFailureReason::Unknown);
             }

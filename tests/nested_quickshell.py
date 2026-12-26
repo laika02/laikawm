@@ -136,10 +136,10 @@ def scenario(t):
     # Up with the menu open: back if it was not meant, or else away.
     menu.swipe(dy=-45)
     part = menu.settled()
-    assert 0 < part[0] < OPEN[0] - 20 and part[1] < OPEN[1], f"not up at once: {part}"
-    menu.swipe(dy=-53)
+    assert part[0] == OPEN[0] and part[1] < OPEN[1] - 60, f"not narrower first: {part}"
+    menu.swipe(dy=-70)
     lower = menu.settled()
-    assert 0 < lower[0] < part[0], lower
+    assert 0 < lower[0] < OPEN[0] and lower[1] < part[1], f"not up next: {lower}"
     time.sleep(0.1)
     menu.swipe(end=True)
     menu.state(OPEN)
@@ -214,6 +214,8 @@ def scenario(t):
     # Up with nothing open.
     t.user.press("alt", "enter")
     t.settled(2)
+    # The new terminal may still be drawing.
+    time.sleep(0.5)
     menu.still = t.screenshot("two")
     menu.swipe(dy=-300)
     time.sleep(0.2)
@@ -227,6 +229,22 @@ def scenario(t):
     menu.swipe(cancel=True)
     time.sleep(0.5)
     assert len(t.windows()) == 2, "cancelled"
+    for there, back, why in [(-60, 0, "too short"), (-200, 80, "on the way back")]:
+        menu.swipe(dy=there)
+        time.sleep(0.1)
+        menu.swipe(dy=back)
+        time.sleep(0.2)
+        menu.swipe(end=True)
+        time.sleep(0.5)
+        assert len(t.windows()) == 2, why
+    menu.swipe(dy=-95)
+    time.sleep(0.2)
+    menu.swipe(end=True)
+    wait("a slow, short swipe to close a window", lambda: len(t.windows()) == 1)
+    time.sleep(0.5)
+    assert len(t.windows()) == 1, "it closed two"
+    t.user.press("alt", "enter")
+    t.settled(2)
     focused = t.focused()
     menu.swipe(dy=-300)
     time.sleep(0.1)

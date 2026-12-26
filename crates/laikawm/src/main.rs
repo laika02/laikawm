@@ -26,6 +26,7 @@ mod render;
 mod state;
 mod swallow;
 mod swipe;
+mod wallpaper;
 mod workspaces;
 mod xwayland;
 

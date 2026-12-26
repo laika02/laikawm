@@ -1,16 +1,23 @@
 //! What an output shows, as a list of render elements.
 
 use smithay::{
-    backend::renderer::{
-        Color32F,
-        element::{
-            AsRenderElements, Id, Kind,
-            memory::MemoryRenderBufferRenderElement,
-            solid::{SolidColorBuffer, SolidColorRenderElement},
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            BufferType, Color32F, Texture as _, buffer_type,
+            element::{
+                AsRenderElements, Element as _, Id, Kind,
+                memory::MemoryRenderBufferRenderElement,
+                solid::{SolidColorBuffer, SolidColorRenderElement},
+                surface::{
+                    WaylandSurfaceRenderElement, WaylandSurfaceTexture,
+                    render_elements_from_surface_tree,
+                },
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+            },
+            gles::{GlesRenderer, element::PixelShaderElement},
+            utils::with_renderer_surface_state,
         },
-        gles::{GlesRenderer, element::PixelShaderElement},
     },
     desktop::{PopupManager, layer_map_for_output},
     render_elements,
@@ -22,10 +29,11 @@ use wm_core::{Rect, WindowId, WindowKind};
 
 use crate::{
     animation::{Drawn, Piece},
-    blur::{Backdrop, Live},
+    blur::{Backdrop, BackdropPicture, DirectWallpaper, Live},
     effects::{Content, FILL, Picture, Styled, texture_size},
     profiler::Colors,
     state::{State, content_in, tab_rects_in, toplevel_surface},
+    wallpaper::{WallpaperElement, wallpaper_element},
 };
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
@@ -37,6 +45,8 @@ render_elements! {
     Popup = Surface,
     Window = Content,
     Picture = Picture,
+    Backdrop = BackdropPicture,
+    Wallpaper = WallpaperElement,
     Blurred = Live,
     Solid = SolidColorRenderElement,
     Styled = Styled,
@@ -47,12 +57,31 @@ render_elements! {
 /// Whether nothing below shows through these surfaces anywhere in `area`.
 fn cover(elements: &[Surface], area: Rectangle<i32, Physical>, scale: Scale<f64>) -> bool {
     use smithay::backend::renderer::element::Element as _;
+    if area.is_empty() {
+        return true;
+    }
+    // Fast path: a single opaque region covers the entire clip (99% of opaque
+    // windows), avoiding any `Vec` allocation or rectangle subtraction.
+    for e in elements {
+        let at = e.geometry(scale).loc;
+        for r in e.opaque_regions(scale).iter() {
+            if Rectangle::new(r.loc + at, r.size).contains_rect(area) {
+                return true;
+            }
+        }
+    }
     let mut open = vec![area];
     for e in elements {
         let at = e.geometry(scale).loc;
         let opaque = e.opaque_regions(scale);
+        if opaque.is_empty() {
+            continue;
+        }
         let opaque = opaque.iter().map(|r| Rectangle::new(r.loc + at, r.size));
         open = Rectangle::subtract_rects_many(open, opaque);
+        if open.is_empty() {
+            return true;
+        }
     }
     open.is_empty()
 }
@@ -117,8 +146,11 @@ impl State {
             return finish(elements, offset);
         }
         let (above, below) = self.shown_layers(screen.id);
-        let mut stack: Vec<_> = self.stack_on(screen).map(|(id, _)| id).collect();
-        let slide = self.slide.as_ref().filter(|s| s.output == screen.id);
+        let screen_id = screen.id;
+        let mut stack = std::mem::take(&mut self.render_stack);
+        stack.clear();
+        stack.extend(self.stack_on(screen).map(|(id, _)| id));
+        let slide = self.slide.as_ref().filter(|s| s.output == screen_id);
         stack.extend(slide.iter().flat_map(|s| &s.guests));
         let next_focus = slide.and_then(|s| s.focus);
         let focused = self.model.focused();
@@ -143,70 +175,176 @@ impl State {
             let probe = probe.clone();
             Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha, probe }))
         };
-        let draw_layers = |renderer: &mut GlesRenderer, layers: &[Layer], blurs: bool| {
-            let mut out: Vec<Element> = Vec::new();
-            for layer in layers.iter().flat_map(|l| map.layers_on(*l).rev()) {
-                let Some(geometry) = map.layer_geometry(layer) else { continue };
-                let at = geometry.loc.to_physical_precise_round(scale);
-                out.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
-                let look = style.layer_look(layer.namespace());
-                if blurs && look.blur {
-                    let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
-                    let size = geometry.size.to_physical_precise_round(scale);
-                    let radius = (look.corner_radius as f64 * scale.x) as f32;
-                    out.extend(live(id, Rectangle::new(at, size), radius, 1.0));
-                }
+        let mut overlay = Vec::new();
+        for layer in above.iter().flat_map(|l| map.layers_on(*l).rev()) {
+            let Some(geometry) = map.layer_geometry(layer) else {
+                continue;
+            };
+            let at = geometry.loc.to_physical_precise_round(scale);
+            overlay.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
+            let look = style.layer_look(layer.namespace());
+            if look.blur {
+                let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
+                let size = geometry.size.to_physical_precise_round(scale);
+                let radius = (look.corner_radius as f64 * scale.x) as f32;
+                overlay.extend(live(id, Rectangle::new(at, size), radius, 1.0));
             }
-            out
-        };
-        let mut overlay = draw_layers(renderer, above, true);
-        let mut underlay = draw_layers(renderer, below, true);
-        let backdrop = self.backdrops.entry(screen.id).or_default();
-        if blur.is_none() {
-            *backdrop = None;
         }
-        let mut checked = false;
-        // What shows through a window. Tiled ones have only the wallpaper
-        // below them, and that needs to be blurred only once, and not at all
-        // before the first window asks for it.
+        let mut underlay = Vec::new();
+        let mut single_shm_wallpaper = true;
+        let mut below_layer_count = 0usize;
+        let bg_layer_count = map.layers_on(Layer::Background).count();
+        let mut ring_wallpaper: Option<WallpaperElement> = None;
+        for layer in below.iter().flat_map(|l| map.layers_on(*l).rev()) {
+            let Some(geometry) = map.layer_geometry(layer) else {
+                continue;
+            };
+            below_layer_count += 1;
+            let at = geometry.loc.to_physical_precise_round(scale);
+            let used_ring = if bg_layer_count == 1 && layer.layer() == Layer::Background {
+                let ring = self.wallpapers.entry(screen_id).or_default();
+                if let Some(elem) = wallpaper_element(ring, renderer, layer, geometry, scale) {
+                    ring_wallpaper = Some(elem.clone());
+                    underlay.push(Element::from(elem));
+                    true
+                } else {
+                    ring.clear();
+                    false
+                }
+            } else {
+                false
+            };
+            if !used_ring {
+                if single_shm_wallpaper {
+                    let is_shm = with_renderer_surface_state(layer.wl_surface(), |st| {
+                        st.buffer().is_some_and(|b| matches!(buffer_type(b), Some(BufferType::Shm)))
+                    })
+                    .unwrap_or(false);
+                    single_shm_wallpaper = below_layer_count == 1 && is_shm;
+                }
+                underlay.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
+            }
+            let look = style.layer_look(layer.namespace());
+            if look.blur {
+                let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
+                let size = geometry.size.to_physical_precise_round(scale);
+                let radius = (look.corner_radius as f64 * scale.x) as f32;
+                underlay.extend(live(id, Rectangle::new(at, size), radius, 1.0));
+            }
+        }
+        if bg_layer_count != 1
+            && let Some(ring) = self.wallpapers.get_mut(&screen_id)
+        {
+            ring.clear();
+        }
+        single_shm_wallpaper &= below_layer_count == 1;
+        let backdrop_slot = self.backdrops.entry(screen_id).or_default();
+        if blur.is_none() {
+            *backdrop_slot = None;
+        }
+        // Only update the blurred wallpaper backdrop if at least one visible
+        // translucent window or ghost actually needs it on this frame.
+        let mut backdrop_updated = false;
         let mut behind = |renderer: &mut GlesRenderer,
                           id: &Id,
-                          kind,
+                          kind: WindowKind,
                           clip: Rectangle<i32, Physical>,
-                          radius,
-                          alpha| {
+                          radius: f32,
+                          alpha: f32|
+         -> Option<Element> {
             if kind == WindowKind::Floating && !style.blur.xray {
                 return live(id.namespaced(1), clip, radius, alpha);
             }
-            let (blur, shaders) = blur?;
-            if !std::mem::replace(&mut checked, true) {
-                let sharp = finish(draw_layers(renderer, below, false), Point::default());
+            let (blur_cfg, shaders) = blur?;
+            if !backdrop_updated {
+                backdrop_updated = true;
+                let (raw_below, direct_tex) = if below_layer_count == 1
+                    && let Some(wp) = &ring_wallpaper
+                {
+                    let direct = (wp.geometry == Rectangle::from_size(pixels)
+                        && wp.texture.size().w == pixels.w
+                        && wp.texture.size().h == pixels.h)
+                        .then(|| (wp.texture.clone(), wp.has_alpha));
+                    (vec![Element::from(wp.clone())], direct)
+                } else {
+                    let mut raw_surfaces: Vec<Surface> = Vec::new();
+                    for layer in below.iter().flat_map(|l| map.layers_on(*l).rev()) {
+                        let Some(geometry) = map.layer_geometry(layer) else {
+                            continue;
+                        };
+                        let at = geometry.loc.to_physical_precise_round(scale);
+                        raw_surfaces
+                            .extend(layer.render_elements::<Surface>(renderer, at, scale, 1.0));
+                    }
+                    let direct = if single_shm_wallpaper && raw_surfaces.len() == 1 {
+                        let elem = &raw_surfaces[0];
+                        if elem.geometry(scale) == Rectangle::from_size(pixels)
+                            && elem.transform() == Transform::Normal
+                            && let WaylandSurfaceTexture::Texture(tex) = elem.texture()
+                            && !tex.is_y_inverted()
+                            && tex.size().w == pixels.w
+                            && tex.size().h == pixels.h
+                            && elem.src() == Rectangle::from_size(tex.size().to_f64())
+                        {
+                            let has_alpha = matches!(
+                                tex.format(),
+                                Some(
+                                    Fourcc::Argb8888
+                                        | Fourcc::Abgr8888
+                                        | Fourcc::Rgba8888
+                                        | Fourcc::Bgra8888
+                                )
+                            );
+                            Some((tex.clone(), has_alpha))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    (raw_surfaces.into_iter().map(Element::from).collect(), direct)
+                };
+                let raw = finish(raw_below, Point::default());
                 let background = style.background.into();
+                let direct = direct_tex
+                    .as_ref()
+                    .map(|(texture, has_alpha)| DirectWallpaper { texture, has_alpha: *has_alpha });
                 let made = Backdrop::update(
-                    backdrop, renderer, shaders, &sharp, pixels, scale.x, blur, background,
+                    backdrop_slot,
+                    renderer,
+                    shaders,
+                    &raw,
+                    direct,
+                    pixels,
+                    scale.x,
+                    blur_cfg,
+                    background,
+                    None, // The blur metric counts live blur only.
                 );
                 if let Err(e) = made {
                     tracing::warn!("blur: {e:#}");
-                    *backdrop = None;
+                    *backdrop_slot = None;
                 }
             }
-            let backdrop = backdrop.as_ref()?;
-            Some(Element::from(Picture {
+            let backdrop = backdrop_slot.as_ref()?;
+            let half = backdrop.half_texture();
+            let out = backdrop.output_size();
+            let sx = half.size().w as f64 / out.w.max(1) as f64;
+            let sy = half.size().h as f64 / out.h.max(1) as f64;
+            Some(Element::from(BackdropPicture {
                 id: id.clone(),
                 commit: backdrop.commit,
-                program: shaders.clone(),
-                texture: backdrop.texture().clone(),
+                shaders: shaders.clone(),
+                texture: half.clone(),
                 src: Rectangle::new(
-                    (clip.loc.x as f64, clip.loc.y as f64).into(),
-                    (clip.size.w as f64, clip.size.h as f64).into(),
+                    (clip.loc.x as f64 * sx, clip.loc.y as f64 * sy).into(),
+                    (clip.size.w as f64 * sx, clip.size.h as f64 * sy).into(),
                 ),
                 dst: clip,
-                transform: Transform::Normal,
                 window: clip,
                 radius,
                 alpha,
-                // Whatever the wallpaper is like, the blur shader fills it.
-                solid: true,
+                blur: blur_cfg,
             }))
         };
         let now = std::time::Instant::now();
@@ -253,12 +391,15 @@ impl State {
                 opacity,
                 Kind::Unspecified,
             );
-            let solid_now = contents.rest.is_empty()
+            let fullscreen = mapped.kind == WindowKind::Fullscreen;
+            let need_solid = keep_pieces || (blur.is_some() && mapped.look.blur && !fullscreen);
+            let solid_now = need_solid
+                && opacity >= 1.0
+                && contents.rest.is_empty()
                 && contents.stretch == Scale::from(1.0)
                 && cover(&elements, clip, scale);
             let pivot = clip.loc;
             // Under a tab strip or fullscreen, corners stay square.
-            let fullscreen = mapped.kind == WindowKind::Fullscreen;
             let radius = if fullscreen || shaders.is_none() { 0 } else { style.corner_radius };
             let inner_radius = if mapped.tab_bar > 0 { 0 } else { radius };
             let active = focused == Some(*id) || next_focus == Some(*id);
@@ -414,6 +555,7 @@ impl State {
         all.append(&mut leaving);
         all.append(&mut tiles);
         all.append(&mut underlay);
+        self.render_stack = stack;
         finish(all, offset)
     }
 

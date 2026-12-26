@@ -172,6 +172,9 @@ fn effects_and_hooks() {
 
     assert!(!config.profiler);
     assert!(dir.load("profiler on").unwrap().profiler);
+    assert!(dir.load("profiler on").unwrap().profiler_panel);
+    let counters = dir.load("profiler counters").unwrap();
+    assert!(counters.profiler && !counters.profiler_panel);
     assert!(!dir.load("profiler \"on\"\nprofiler off").unwrap().profiler);
 
     for (text, message) in [
