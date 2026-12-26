@@ -1,0 +1,193 @@
+"""Small Wayland clients that do exactly what they are told, for bench.py and
+nested_capture.py. They speak the wire protocol themselves."""
+
+import array
+import mmap
+import os
+import select
+import socket
+import struct
+
+
+class Client:
+    def __init__(self, path, *globals):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(str(path))
+        # The display is 1. Ids must be given out without gaps.
+        self.data, self.last, self.names, self.synced = b"", 1, {}, 0
+        self.handlers = {}
+        self.registry = self.new(self.on_registry)
+        self.send(1, 1, struct.pack("I", self.registry))
+        self.sync()
+        self.bound = {name: self.bind(name, version) for name, version in globals}
+
+    def new(self, handler=None):
+        self.last += 1
+        self.handlers[self.last] = handler
+        return self.last
+
+    def on_registry(self, event, body):
+        if event == 0:
+            name, length = struct.unpack_from("II", body)
+            self.names[body[8 : 8 + length - 1].decode()] = name
+
+    def bind(self, interface, version):
+        raw = interface.encode() + b"\0"
+        body = struct.pack("II", self.names[interface], len(raw))
+        body += raw.ljust(-(-len(raw) // 4) * 4, b"\0")
+        ident = self.new(getattr(self, "on_" + interface, None))
+        self.send(self.registry, 0, body + struct.pack("II", version, ident))
+        return ident
+
+    def send(self, obj, opcode, body=b"", fd=None):
+        rights = [] if fd is None else [array.array("i", [fd])]
+        extra = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds) for fds in rights]
+        self.sock.sendmsg([struct.pack("II", obj, (len(body) + 8) << 16 | opcode) + body], extra)
+
+    def read(self, timeout=5):
+        """Handles what has arrived; without a timeout, only that."""
+        if not select.select([self.sock], [], [], timeout)[0]:
+            assert not timeout, "no answer from laikawm"
+            return
+        data = self.sock.recv(65536)
+        assert data, "laikawm hung up"
+        self.data += data
+        while len(self.data) >= 8:
+            obj, word = struct.unpack_from("II", self.data)
+            if len(self.data) < word >> 16:
+                break
+            body, self.data = self.data[8 : word >> 16], self.data[word >> 16 :]
+            assert (obj, word & 0xFFFF) != (1, 0), f"protocol error: {body!r}"
+            if handler := self.handlers.get(obj):
+                handler(word & 0xFFFF, body)
+
+    def until(self, done):
+        while not done():
+            self.read()
+
+    def sync(self):
+        before = self.synced
+        self.send(1, 0, struct.pack("I", self.new(self.on_sync)))
+        self.until(lambda: self.synced > before)
+
+    def on_sync(self, event, body):
+        self.synced += 1
+
+    def shm_buffer(self, w, h, format):
+        """A buffer and its memory."""
+        size = w * h * 4
+        fd = os.memfd_create("pixels")
+        os.ftruncate(fd, size)
+        pool, buffer = self.new(), self.new()
+        self.send(self.bound["wl_shm"], 0, struct.pack("Ii", pool, size), fd)
+        self.send(pool, 0, struct.pack("IiiiiI", buffer, 0, w, h, w * 4, format))
+        memory = mmap.mmap(fd, size)
+        os.close(fd)
+        return buffer, memory
+
+
+class Painter(Client):
+    """One window in shared memory, drawing when told to."""
+
+    def __init__(self, path, alpha=False, color=0x80203040):
+        super().__init__(path, ("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1))
+        self.size, self.configured, self.done = (0, 0), False, 0
+        self.surface = self.new()
+        self.send(self.bound["wl_compositor"], 0, struct.pack("I", self.surface))
+        self.xdg = self.new(self.on_xdg)
+        self.send(self.bound["xdg_wm_base"], 2, struct.pack("II", self.xdg, self.surface))
+        self.toplevel = self.new(self.on_toplevel)
+        self.send(self.xdg, 1, struct.pack("I", self.toplevel))
+        self.send(self.surface, 6)
+        self.until(lambda: self.configured)
+        # Half transparent, or opaque because the format says so.
+        self.buffer, self.memory = self.shm_buffer(*self.size, 0 if alpha else 1)
+        self.extent = self.size
+        self.paint(color)
+        self.commit()
+        self.callback = None
+
+    def on_xdg(self, event, body):
+        self.configured = True
+        self.send(self.xdg, 4, body)
+
+    def on_toplevel(self, event, body):
+        if event == 0:
+            self.size = struct.unpack_from("ii", body)
+
+    def on_xdg_wm_base(self, event, body):
+        self.send(self.bound["xdg_wm_base"], 3, body)
+
+    def on_done(self, event, body):
+        self.done += 1
+
+    def paint(self, color, x=0, y=0, w=None, h=None):
+        width, height = self.extent
+        w, h = w or width, h or height
+        for row in range(y, y + h):
+            at = 4 * (row * width + x)
+            self.memory[at : at + 4 * w] = struct.pack("I", color) * w
+
+    def commit(self, size=None, at=(0, 0), callback=False):
+        self.read(0)
+        self.send(self.surface, 1, struct.pack("Iii", self.buffer, 0, 0))
+        self.send(self.surface, 9, struct.pack("iiii", *at, *(size or self.extent)))
+        if callback:
+            # The server has let go of the id when it says that it is done.
+            self.callback = self.callback or self.new(self.on_done)
+            self.send(self.surface, 3, struct.pack("I", self.callback))
+        self.send(self.surface, 6)
+
+    def frames(self, count, size=None):
+        """Draws like a video: a frame whenever the last one was answered."""
+        for _ in range(count):
+            before = self.done
+            self.commit(size, callback=True)
+            self.until(lambda: self.done > before)
+
+
+class Recorder(Client):
+    """Copies an output into shared memory again and again, in one session."""
+
+    SOURCES = "ext_output_image_capture_source_manager_v1"
+    MANAGER = "ext_image_copy_capture_manager_v1"
+
+    def __init__(self, path):
+        super().__init__(path, ("wl_shm", 1), ("wl_output", 1), (self.SOURCES, 1), (self.MANAGER, 1))
+        self.size, self.settled, self.ready, self.failed = None, False, 0, 0
+        source, self.session = self.new(), self.new(self.on_session)
+        output = self.bound["wl_output"]
+        self.send(self.bound[self.SOURCES], 0, struct.pack("II", source, output))
+        self.send(self.bound[self.MANAGER], 0, struct.pack("III", self.session, source, 0))
+        self.until(lambda: self.settled)
+        self.buffer, self.memory = self.shm_buffer(*self.size, 1)
+
+    def on_session(self, event, body):
+        if event == 0:
+            self.size = struct.unpack("II", body)
+        self.settled |= event == 4
+
+    def on_frame(self, event, body):
+        self.ready += event == 3
+        self.failed += event == 4
+
+    def ask(self):
+        frame = self.new(self.on_frame)
+        self.asked = self.ready + self.failed
+        self.send(self.session, 0, struct.pack("I", frame))
+        self.send(frame, 1, struct.pack("I", self.buffer))
+        self.send(frame, 2, struct.pack("iiii", 0, 0, *self.size))
+        self.send(frame, 3)
+        self.frame = frame
+
+    def wait(self):
+        """Whether the frame asked for was delivered."""
+        failed = self.failed
+        self.until(lambda: self.ready + self.failed > self.asked)
+        self.send(self.frame, 0)
+        return self.failed == failed
+
+    def record(self):
+        self.ask()
+        assert self.wait()
+        return bytes(self.memory)

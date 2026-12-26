@@ -14,6 +14,7 @@ python3 tests/nested_quickshell.py target/debug # run menu that follows swipes; 
 python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_x11.py target/debug        # X11 programs
 python3 tests/nested_swallow.py target/debug    # terminals and what they start
+python3 tests/nested_capture.py target/debug    # recordings, frame after frame
 ```
 
 The end-to-end tests start a private headless labwc, run laikawm in it with
@@ -27,7 +28,14 @@ the same time; each takes about 10 seconds. `tests/harness.py` has the shared
 parts. `--keep DIR` saves logs and the last screenshot. They check
 pixels as well as IPC state, and fail if laikawm logs an error.
 
-They do not cover drag and drop, or anything in `native.rs`: displays, mode
+`tests/bench.py` measures what fixed amounts of work cost a release build, in
+the same isolation, and compares several builds:
+
+```sh
+python3 tests/bench.py target/perf-base/release target/release --rounds 5
+```
+
+The suites do not cover drag and drop, or anything in `native.rs`: displays, mode
 setting, libinput devices, gestures, the lid and console switching. That needs
 a person at a text console; see [SESSION.md](SESSION.md).
 
