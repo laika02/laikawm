@@ -39,3 +39,5 @@
 - Animations, background blur, night light (also through gammastep), hooks, and
   `laikactl batch` for several layout changes as one.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.
+- Less work for pointer motion, drags, hidden windows, recordings, and wallpaper
+  transitions behind blurred windows.

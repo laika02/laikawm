@@ -35,6 +35,8 @@ the same isolation, and compares several builds:
 python3 tests/bench.py target/perf-base/release target/release --rounds 5
 ```
 
+`tests/bench_wallpaper.py` does the same for 4K wallpaper transitions by awww.
+
 The suites do not cover drag and drop, or anything in `native.rs`: displays, mode
 setting, libinput devices, gestures, the lid and console switching. That needs
 a person at a text console; see [SESSION.md](SESSION.md).
