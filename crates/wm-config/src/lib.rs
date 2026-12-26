@@ -127,6 +127,8 @@ pub struct RuleEffect {
     pub border: Option<i32>,
     /// Instead of `border` while it floats.
     pub floating_border: Option<i32>,
+    /// Its centre stays when it changes its own size while it floats.
+    pub keep_centered: Option<bool>,
     pub opacity: Option<f64>,
     /// Whether to dim it while it has no focus.
     pub dim: Option<bool>,
@@ -258,6 +260,7 @@ impl Config {
                 out.sticky = e.sticky.or(out.sticky);
                 out.border = e.border.or(out.border);
                 out.floating_border = e.floating_border.or(out.floating_border);
+                out.keep_centered = e.keep_centered.or(out.keep_centered);
                 out.opacity = e.opacity.or(out.opacity);
                 out.dim = e.dim.or(out.dim);
                 out.blur = e.blur.or(out.blur);

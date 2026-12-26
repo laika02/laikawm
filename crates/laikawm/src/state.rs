@@ -10,6 +10,7 @@ use std::{
     process::Stdio,
     process::{Child, Command as Process},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -118,6 +119,10 @@ use crate::{
 /// Space between tabs, and between them and the window.
 const TAB_GAP: i32 = 2;
 
+/// How long a client may take to answer a request for another size. What it
+/// does later is its own idea: some never answer if nothing changes for them.
+const ANSWER: Duration = Duration::from_secs(1);
+
 /// The size a floating client really has, where that may differ from what the
 /// model has and the client is asked for. Its window is shown with this one.
 pub struct OwnSize {
@@ -145,6 +150,8 @@ pub struct MappedWindow {
     pub anchor: Vec<Direction>,
     /// While the pointer resizes it, and until the client has answered.
     pub own_size: Option<OwnSize>,
+    /// When it was asked for another size than it has, until it answers.
+    pub asked_at: Option<Instant>,
     pub visible: bool,
     /// Persistent buffers, so damage tracking recognises unchanged borders.
     pub border: [SolidColorBuffer; 4],
@@ -174,6 +181,7 @@ pub struct Look {
     pub border: Option<i32>,
     /// Instead of that while it floats.
     pub floating_border: Option<i32>,
+    pub keep_centered: bool,
 }
 
 impl Look {
@@ -184,6 +192,7 @@ impl Look {
             blur: rules.blur.unwrap_or(true),
             border: rules.border,
             floating_border: rules.floating_border,
+            keep_centered: rules.keep_centered.unwrap_or(false),
         }
     }
 
@@ -637,7 +646,10 @@ impl State {
             if let Some(toplevel) = mapped.window.toplevel() {
                 let c = mapped.asked_content();
                 set_pending(toplevel, Some((c.w, c.h)), mapped.kind);
-                toplevel.send_pending_configure();
+                if toplevel.send_pending_configure().is_some() {
+                    let differs = mapped.window.geometry().size != (c.w, c.h).into();
+                    mapped.asked_at = differs.then(Instant::now);
+                }
             }
         }
 
@@ -823,6 +835,7 @@ impl State {
             tab_buffers: Vec::new(),
             anchor: Vec::new(),
             own_size: None,
+            asked_at: None,
             visible: false,
             border: Default::default(),
             ring: Frame::default(),
@@ -891,8 +904,23 @@ impl State {
         let border = 2 * mapped.border_width;
         let (w, h) = (actual.w + border, actual.h + border);
         let changed = if !resizing && acked == Some((asked.w, asked.h).into()) {
-            let had_own = mapped.own_size.take().is_some();
-            self.model.float_resized(id, w, h, &mapped.anchor) || had_own
+            let own = mapped.own_size.take();
+            let had_own = own.is_some();
+            let answers = mapped.asked_at.take().is_some_and(|at| at.elapsed() < ANSWER);
+            let centered = mapped.look.keep_centered;
+            let resized = if centered && !answers {
+                if let Some(OwnSize { size: (w, h), .. }) = own {
+                    // From where it was seen.
+                    self.model.float_resized(id, w, h, &mapped.anchor);
+                }
+                self.model.float_resized_centered(id, w, h)
+            } else {
+                self.model.float_resized(id, w, h, &mapped.anchor)
+            };
+            if centered {
+                mapped.anchor.clear();
+            }
+            resized || had_own
         } else if let Some(own) = &mut mapped.own_size {
             std::mem::replace(&mut own.size, (w, h)) != (w, h)
         } else {

@@ -667,6 +667,7 @@ impl Source<'_> {
                 "swallow" => effect.swallow = Some(self.boolean(n)?),
                 "border" => effect.border = Some(self.int(n, 0, 50)?),
                 "floating-border" => effect.floating_border = Some(self.int(n, 0, 50)?),
+                "keep-centered" => effect.keep_centered = Some(self.boolean(n)?),
                 "opacity" => effect.opacity = Some(self.float(n, 0.0, 1.0)?),
                 "size" => {
                     let side = |v: &KdlValue| {

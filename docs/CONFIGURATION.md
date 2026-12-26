@@ -271,10 +271,12 @@ anchored. If several rules apply, later ones win setting by setting.
 
 Settings: `floating`, `size` (content, floating windows only), `workspace`,
 `maximized`, `fullscreen`, `sticky`, `border` (width),
-`floating-border` (the same, only while it floats), `opacity` (0-1), `dim`
+`floating-border` (the same, only while it floats), `keep-centered` (`#true`: a
+floating window that changes its own size does so around its centre, not from the
+top left corner, and stays inside the usable area if it was), `opacity` (0-1), `dim`
 (`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it),
 `swallow` (see below). Rules apply when a window opens; later
-title changes have no effect. Changed `border`, `floating-border`, `opacity`, `dim` and `blur` rules also
+title changes have no effect. Changed `border`, `floating-border`, `keep-centered`, `opacity`, `dim` and `blur` rules also
 reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.
 
 ### Swallowing

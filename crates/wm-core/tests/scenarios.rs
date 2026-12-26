@@ -487,6 +487,38 @@ fn floating_edges_and_client_sizes() {
 }
 
 #[test]
+fn a_window_can_keep_its_centre() {
+    let mut m = model();
+    let d = m.add_floating(200, 100, None);
+    let start = rect(&m, d);
+    // Odd differences too, and not only back and forth.
+    for _ in 0..10 {
+        for (w, h) in [(301, 77), (150, 50), (151, 49), (200, 100)] {
+            assert!(m.float_resized_centered(d, w, h));
+            assert_eq!(rect(&m, d).center(), start.center());
+        }
+        assert_eq!(rect(&m, d), start);
+    }
+    assert!(!m.float_resized_centered(d, 200, 100));
+    let area = m.outputs().next().unwrap().usable;
+    let move_to = |m: &mut Model, x, y| {
+        m.apply(&Command::MoveFloating { window_id: d, x, y }).unwrap();
+    };
+    // Near a corner it is moved back in, just far enough.
+    move_to(&mut m, area.x + area.w - 210, area.y + 10);
+    m.float_resized_centered(d, 300, 200);
+    assert_eq!(rect(&m, d), Rect::new(area.x + area.w - 300, area.y, 300, 200));
+    // Not if it was partly outside already; the other direction still counts.
+    move_to(&mut m, area.x - 50, area.y + 10);
+    m.float_resized_centered(d, 400, 300);
+    assert_eq!(rect(&m, d), Rect::new(area.x - 100, area.y, 400, 300));
+    // Too large for the area: nowhere better to be.
+    move_to(&mut m, area.x + 10, area.y + 10);
+    m.float_resized_centered(d, area.w + 100, 300);
+    assert_eq!(rect(&m, d).x, area.x + 10 + 200 - (area.w + 100) / 2);
+}
+
+#[test]
 fn fullscreen_hides_all_but_a_focused_dialog() {
     let mut m = model();
     let (a, b) = (m.add_window(), m.add_window());

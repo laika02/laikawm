@@ -992,6 +992,33 @@ impl Model {
         true
     }
 
+    /// The same, but its centre stays. A window that was inside the usable
+    /// area is moved as far as needed to remain there, if it can.
+    pub fn float_resized_centered(&mut self, id: WindowId, w: i32, h: i32) -> bool {
+        let Some(area) = self.workspace_of(id).map(|ws| self.area_of(ws)) else {
+            return false;
+        };
+        let Some(rect) = self.workspaces.values_mut().find_map(|ws| ws.float_mut(id)) else {
+            return false;
+        };
+        if (rect.w, rect.h) == (w, h) {
+            return false;
+        }
+        let old = *rect;
+        *rect = Rect { w, h, ..old }.centered_on(old.center());
+        let inside = |at: i32, length: i32, start: i32, room: i32| {
+            at >= start && at + length <= start + room
+        };
+        if inside(old.x, old.w, area.x, area.w) && w <= area.w {
+            rect.x = rect.x.clamp(area.x, area.x + area.w - w);
+        }
+        if inside(old.y, old.h, area.y, area.h) && h <= area.h {
+            rect.y = rect.y.clamp(area.y, area.y + area.h - h);
+        }
+        self.revision += 1;
+        true
+    }
+
     /// Sets or clears a zoom at a client's request. Granted only on a
     /// visible workspace; a hidden window must not be able to come forward.
     pub fn set_zoom(&mut self, id: WindowId, zoom: Option<Zoom>) -> bool {

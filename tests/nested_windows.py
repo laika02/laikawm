@@ -7,6 +7,7 @@ Like nested_smoke.py, but also needs PyGObject with GTK 3 and wl-clipboard.
 """
 
 import json
+import pathlib
 import subprocess
 import time
 
@@ -217,6 +218,89 @@ def aspect(t):
     wait("closed", lambda: {w["id"] for w in t.windows()} == known)
 
 
+def centered(t):
+    """Windows that change their own size, with and without keep-centered."""
+    known = {w["id"] for w in t.windows()}
+    middle = lambda r: (r[0] + r[2] / 2, r[1] + r[3] / 2)
+    # The outputs' usable area: there is no bar.
+    inside = lambda r: r[0] >= 0 and r[1] >= 0 and r[0] + r[2] <= 1280 and r[1] + r[3] <= 800
+
+    def opened(app_id):
+        client = Aspect(t.runtime / t.inner_env["WAYLAND_DISPLAY"], app_id)
+        own = wait(app_id, lambda: next(w["id"] for w in t.windows() if w["app_id"] == app_id))
+        t.ctl("focus-window", own)
+        if t.window(own)["kind"] != "floating":
+            t.ctl("float")
+        while client.answer():
+            pass
+        now = lambda: rect_of(t.window(own))
+        place = lambda x, y: t.ctl(
+            "raw", "window.move_floating", json.dumps({"window_id": own, "x": x, "y": y}))
+
+        def show(w, h):
+            client.show(w, h)
+            client.sync()
+            r = now()
+            assert (r[2] - r[3], r[2] >= w) == (w - h, True), (r, w, h)
+            return r
+
+        return client, now, place, show
+
+    client, now, place, show = opened("centered")
+    show(501, 401)
+    place(300, 200)
+    start = now()
+    for _ in range(10):
+        for size in (203, 154), (501, 401):
+            r = show(*size)
+            assert all(abs(a - b) <= 1 for a, b in zip(middle(r), middle(start))), (start, r)
+    assert now() == start, "no drift"
+    step("with keep-centered, a window changes its own size around its centre")
+
+    show(200, 150)
+    place(1280 - 230, 800 - 170)
+    r = show(500, 400)
+    assert inside(r) and (r[0] + r[2], r[1] + r[3]) == (1280, 800), r
+    show(200, 150)
+    place(1200, 300)
+    before = now()
+    r = show(300, 250)
+    assert abs(middle(r)[0] - middle(before)[0]) <= 1 and not inside(r), (before, r)
+    step("it stays on the screen, unless it was moved out before")
+
+    for answered in (True, False):
+        show(500, 400)
+        place(300, 200)
+        x, y, w, h = now()
+        drag(t, (x + 20, y + 20), (x + 120, y + 60), BTN_RIGHT)
+        if answered:
+            assert client.answer()
+            r = now()
+            assert (r[0] + r[2], r[1] + r[3]) == (x + w, y + h), "the corner across from the pointer"
+            while client.answer():
+                pass
+        else:
+            # Some see no need to, if the request changes nothing for them.
+            client.sync()
+            time.sleep(1.1)
+        before = now()
+        for size in (200, 150), (500, 400), (200, 150):
+            r = show(*size)
+            assert all(abs(a - b) <= 1 for a, b in zip(middle(r), middle(before))), (answered, before, r)
+    step("also after it was resized from its top left corner")
+    client.sock.close()
+    wait("closed", lambda: {w["id"] for w in t.windows()} == known)
+
+    client, now, place, show = opened("usual")
+    show(500, 400)
+    place(300, 200)
+    for size in (200, 150), (500, 400):
+        assert show(*size)[:2] == (300, 200)
+    client.sock.close()
+    wait("closed", lambda: {w["id"] for w in t.windows()} == known)
+    step("without it, the top left corner stays")
+
+
 def gtk(t, b_id):
     app = Gtk(t)
     main_id = wait("GTK window", lambda: next(w["id"] for w in t.windows() if w["title"] == "main"))
@@ -354,8 +438,11 @@ def scenario(t):
     floating(t, a_id)
     t.user.press("alt", "1")
     aspect(t)
+    centered(t)
     gtk(t, b_id)
 
 
 if __name__ == "__main__":
-    main(__doc__, scenario)
+    rule = 'window-rule { match app-id="^centered$"; floating #true; keep-centered #true; }\n'
+    default = pathlib.Path(__file__).parents[1] / "config/default.kdl"
+    main(__doc__, scenario, {"config.kdl": default.read_text() + rule})
