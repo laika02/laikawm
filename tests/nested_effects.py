@@ -3,7 +3,7 @@
 
     tests/nested_effects.py BIN_DIR [--keep DIR]
 
-Like nested_windows.py. Also needs swaybg, and uses gammastep if it is there.
+Like nested_windows.py. Also needs awww, and uses gammastep if it is there.
 """
 
 import json
@@ -256,7 +256,7 @@ def blur(t):
                 f'window-rule {{ match app-id="Alacritty"; opacity 0.5; {extra} }}\n')
 
     striped(t.work / "stripes.png")
-    t.start("swaybg", ["swaybg", "-m", "center", "-i", t.work / "stripes.png"], **t.inner_env)
+    t.wallpaper("img", "--resize", "no", "--transition-type", "none", t.work / "stripes.png")
 
     def contrast(pixel, x, y):
         values = [pixel(x + i, y)[0] for i in range(4 * STRIPE)]

@@ -3,6 +3,7 @@
 mod animation;
 mod backend;
 mod blur;
+mod canvas;
 mod capture;
 mod config;
 mod cursor;
@@ -19,6 +20,7 @@ mod nested;
 mod night;
 mod outputs;
 mod profiler;
+mod prompt;
 mod protocols;
 mod render;
 mod state;

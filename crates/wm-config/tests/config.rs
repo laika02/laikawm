@@ -166,6 +166,8 @@ fn effects_and_hooks() {
 
     for (text, message) in [
         ("profiler maybe", "on or off"),
+        ("binds { Mod+Q { quit confirm=1; }; }", "#true or #false"),
+        ("binds { Mod+Q { quit now=#true; }; }", "unexpected property"),
         ("layer-rule { blur #true; }", "needs a 'match'"),
         ("animations { window-open { curve 2 0 1 1; }; }", "x1 y1 x2 y2"),
         ("animations { window-open { curve \"bouncy\"; }; }", "ease-out"),

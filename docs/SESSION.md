@@ -36,6 +36,6 @@ xdg-desktop-portal what to use for screen sharing. Nothing installs them.
 
 ## Screen lock
 
-Any ext-session-lock program works, such as swaylock. If it crashes, the
+Any ext-session-lock program works, such as gtklock. If it crashes, the
 session stays locked and blank. From another console, start a new one:
-`WAYLAND_DISPLAY=wayland-1 swaylock`, with the right number.
+`WAYLAND_DISPLAY=wayland-1 gtklock`, with the right number.

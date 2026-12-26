@@ -3,12 +3,14 @@
 
     tests/nested_desktop.py BIN_DIR [--keep DIR]
 
-Like nested_shell.py, but also needs swaylock and wl-clipboard.
+Like nested_shell.py, but also needs gtk-session-lock and wl-clipboard.
 """
 
 import json
+import pathlib
 import signal
 import subprocess
+import sys
 
 from harness import FOCUSED, VirtualInput, main, rect_of, step, wait
 
@@ -19,6 +21,7 @@ appearance { corner-radius 12; border { width 4; }; }
 binds {
     Mod+Return { exec-sh "exec $TERMINAL"; }
     Mod+U when-locked=#true { exec-sh "touch $HOME/allowed"; }
+    Mod+Q { quit confirm=#true; }
     Mod+1 { workspace 1; }
     Mod+2 { workspace 2; }
     Mod+O { exec-sh "echo \\"$MARK $XDG_CURRENT_DESKTOP\\" >$HOME/env"; }
@@ -109,11 +112,29 @@ def workspace_buttons(t):
     step("a bar shows workspaces and switches between them")
 
 
+def prompt(t):
+    middle = lambda name: t.screenshot(name)(640, 350)
+    PANEL = (16, 16, 16)
+    before = middle("unasked")
+    t.user.press("alt", "q")
+    wait("prompt", lambda: middle("prompt") == PANEL)
+    t.user.type("n")
+    wait("dismissed", lambda: middle("dismissed") == before)
+    assert t.wm.poll() is None
+    t.user.press("alt", "q")
+    wait("prompt", lambda: middle("prompt") == PANEL)
+    t.user.click(640, 400)
+    wait("dismissed", lambda: middle("dismissed") == before)
+    t.user.type("touch after")
+    wait("typing works", (t.work / "after").exists)
+    step("quitting can ask first, and anything but Enter cancels")
+
+
 def lock(t):
     before = t.settled(2, border=4)
-    # The bare color: no indicator until a key is pressed.
-    locker = ["swaylock", "-c", "%02x%02x%02x" % LOCK]
-    first = t.start("swaylock", locker, **t.inner_env)
+    script = pathlib.Path(__file__).with_name("lock_client.py")
+    locker = [sys.executable, script, "#%02x%02x%02x" % LOCK]
+    first = t.start("locker", locker, **t.inner_env)
     log = t.work / "laikawm.log"
     wait("lock confirmed", lambda: "session locked" in log.read_text())
     wait("lock color", lambda: t.screenshot("locked")(640, 400) == LOCK)
@@ -135,7 +156,7 @@ def lock(t):
     wait("blank", lambda: t.screenshot("abandoned")(640, 400) == (0, 0, 0))
     assert t.ctl("get", check=False).returncode == 1
     t.user.type("touch leaked")
-    second = t.start("swaylock", locker, **t.inner_env)
+    second = t.start("locker", locker, **t.inner_env)
     wait("lock color again", lambda: t.screenshot("relocked")(640, 400) == LOCK)
     step("it stays locked when the lock program dies; another can take over")
 
@@ -156,6 +177,7 @@ def scenario(t):
     virtual_keyboard(t)
     workspace_buttons(t)
     lock(t)
+    prompt(t)
 
 
 if __name__ == "__main__":

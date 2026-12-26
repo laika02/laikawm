@@ -27,7 +27,7 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 
-use crate::state::State;
+use crate::{canvas::Canvas, state::State};
 
 /// How many frames the numbers are about.
 const KEPT: usize = 240;
@@ -393,37 +393,9 @@ const GOOD: [u8; 4] = [110, 190, 120, 255];
 const BAD: [u8; 4] = [235, 90, 80, 255];
 const LIMIT: [u8; 4] = [150, 150, 150, 255];
 
-struct Canvas {
-    bytes: Vec<u8>,
-    zoom: i32,
-}
-
-impl Canvas {
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
-        let z = self.zoom;
-        for row in y.max(0) * z..(y + h).min(HEIGHT) * z {
-            let at = |x: i32| ((row * WIDTH * z + x.clamp(0, WIDTH) * z) * 4) as usize;
-            for pixel in self.bytes[at(x)..at(x + w)].as_chunks_mut().0 {
-                *pixel = color;
-            }
-        }
-    }
-
-    fn write(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) {
-        for (i, c) in (0..).zip(text.chars()) {
-            for (column, bits) in (0..).zip(glyph(c)) {
-                for row in (0..7).filter(|row| bits >> row & 1 == 1) {
-                    self.fill(x + 12 * i + 2 * column, y + 2 * row, 2, 2, color);
-                }
-            }
-        }
-    }
-}
-
 impl Track {
     fn draw(&self, output: &str, zoom: i32) -> Vec<u8> {
-        let bytes = [0, 0, 0, 215].repeat((WIDTH * HEIGHT * zoom * zoom) as usize);
-        let mut canvas = Canvas { bytes, zoom };
+        let mut canvas = Canvas::new(WIDTH, HEIGHT, zoom, [0, 0, 0, 215]);
         let times = |name: &str, s: Option<Summary>| match s {
             Some(s) => format!("{name:<4}{:>5.1} MS MAX{:>5.1}", s.average, s.max),
             None => format!("{name:<4}    -"),
@@ -454,51 +426,6 @@ impl Track {
         }
         canvas.fill(8, bottom - height(self.refresh), WIDTH - 16, 1, LIMIT);
         canvas.bytes
-    }
-}
-
-/// Columns of a 5 by 7 letter, from the left; the lowest bit is on top.
-fn glyph(c: char) -> [u8; 5] {
-    match c.to_ascii_uppercase() {
-        '0' => [0x3e, 0x51, 0x49, 0x45, 0x3e],
-        '1' => [0x00, 0x42, 0x7f, 0x40, 0x00],
-        '2' => [0x42, 0x61, 0x51, 0x49, 0x46],
-        '3' => [0x21, 0x41, 0x45, 0x4b, 0x31],
-        '4' => [0x18, 0x14, 0x12, 0x7f, 0x10],
-        '5' => [0x27, 0x45, 0x45, 0x45, 0x39],
-        '6' => [0x3c, 0x4a, 0x49, 0x49, 0x30],
-        '7' => [0x01, 0x71, 0x09, 0x05, 0x03],
-        '8' => [0x36, 0x49, 0x49, 0x49, 0x36],
-        '9' => [0x06, 0x49, 0x49, 0x29, 0x1e],
-        'A' => [0x7e, 0x11, 0x11, 0x11, 0x7e],
-        'B' => [0x7f, 0x49, 0x49, 0x49, 0x36],
-        'C' => [0x3e, 0x41, 0x41, 0x41, 0x22],
-        'D' => [0x7f, 0x41, 0x41, 0x22, 0x1c],
-        'E' => [0x7f, 0x49, 0x49, 0x49, 0x41],
-        'F' => [0x7f, 0x09, 0x09, 0x09, 0x01],
-        'G' => [0x3e, 0x41, 0x49, 0x49, 0x7a],
-        'H' => [0x7f, 0x08, 0x08, 0x08, 0x7f],
-        'I' => [0x00, 0x41, 0x7f, 0x41, 0x00],
-        'J' => [0x20, 0x40, 0x41, 0x3f, 0x01],
-        'K' => [0x7f, 0x08, 0x14, 0x22, 0x41],
-        'L' => [0x7f, 0x40, 0x40, 0x40, 0x40],
-        'M' => [0x7f, 0x02, 0x0c, 0x02, 0x7f],
-        'N' => [0x7f, 0x04, 0x08, 0x10, 0x7f],
-        'O' => [0x3e, 0x41, 0x41, 0x41, 0x3e],
-        'P' => [0x7f, 0x09, 0x09, 0x09, 0x06],
-        'Q' => [0x3e, 0x41, 0x51, 0x21, 0x5e],
-        'R' => [0x7f, 0x09, 0x19, 0x29, 0x46],
-        'S' => [0x46, 0x49, 0x49, 0x49, 0x31],
-        'T' => [0x01, 0x01, 0x7f, 0x01, 0x01],
-        'U' => [0x3f, 0x40, 0x40, 0x40, 0x3f],
-        'V' => [0x1f, 0x20, 0x40, 0x20, 0x1f],
-        'W' => [0x3f, 0x40, 0x38, 0x40, 0x3f],
-        'X' => [0x63, 0x14, 0x08, 0x14, 0x63],
-        'Y' => [0x07, 0x08, 0x70, 0x08, 0x07],
-        'Z' => [0x61, 0x51, 0x49, 0x45, 0x43],
-        '-' => [0x08, 0x08, 0x08, 0x08, 0x08],
-        '.' => [0x00, 0x60, 0x60, 0x00, 0x00],
-        _ => [0; 5],
     }
 }
 

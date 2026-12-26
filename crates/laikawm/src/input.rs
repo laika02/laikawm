@@ -35,6 +35,8 @@ const BTN_RIGHT: u32 = 0x111;
 enum Press {
     Bind(Bind),
     CancelDrag,
+    /// Whether to quit, as asked.
+    Answer(bool),
     /// Goes to another virtual terminal.
     Terminal(i32),
     /// Consumed without effect.
@@ -65,6 +67,10 @@ impl State {
             let key = Key { mods: self.mods(mods), sym: key.raw() };
             let bind = self.settings.binds.get(&None)?.get(&key)?;
             return bind.when_locked.then(|| Press::Bind(bind.clone()));
+        }
+        if self.prompt.is_some() {
+            let yes = matches!(key, Keysym::Return | Keysym::KP_Enter);
+            return Some(if is_modifier(key) { Press::Nothing } else { Press::Answer(yes) });
         }
         if self.drag.is_some() && key == Keysym::Escape {
             return Some(Press::CancelDrag);
@@ -106,7 +112,8 @@ impl State {
             }
             Action::PowerOutputs(on) => self.power_outputs(on),
             Action::NightLight(mode) => self.set_night_light(mode, None),
-            Action::Quit => self.quit(),
+            Action::Quit { confirm: false } => self.quit(),
+            Action::Quit { confirm: true } => self.ask_to_quit(),
         }
     }
 
@@ -313,6 +320,8 @@ impl State {
         match press {
             Some(Press::Bind(bind)) => self.trigger(code, bind),
             Some(Press::CancelDrag) => self.cancel_drag(),
+            Some(Press::Answer(true)) => self.quit(),
+            Some(Press::Answer(false)) => self.dismiss_prompt(),
             Some(Press::Terminal(number)) => {
                 self.neutral_gamma();
                 if let Some(native) = self.backend.native() {
@@ -481,6 +490,9 @@ impl State {
             return;
         };
         let (button, pressed) = (event.button_code(), event.state() == ButtonState::Pressed);
+        if pressed {
+            self.dismiss_prompt();
+        }
         if let Some(drag) = &self.drag {
             let ends = !pressed && button == drag.button;
             let forward = !pressed && (!ends || drag.client_initiated);

@@ -117,7 +117,7 @@ xwayland #true
 //     QT_QPA_PLATFORM "wayland"
 // }
 
-// lid-close { exec "swaylock" "-f"; }
+// lid-close { exec "gtklock" "-d"; }
 
 gestures {
     swipe-left fingers=3 { workspace-next; }

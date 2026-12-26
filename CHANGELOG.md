@@ -19,6 +19,7 @@
 - `layout { mode "manual"; }`: rows and columns as in Sway. A chosen split
   direction now stays with its window, and directional focus returns to the
   neighbour used last.
+- `quit confirm=#true` asks first.
 - `profiler on` shows frame times on screen; `laikactl profile` prints them.
 - Workspace swipes follow the fingers. Live blur, also behind bars and
   launchers by `layer-rule`.

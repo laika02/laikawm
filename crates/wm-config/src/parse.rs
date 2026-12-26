@@ -307,7 +307,14 @@ impl Source<'_> {
             "exit-mode" => self.none(node).map(|()| Action::ExitMode)?,
             "window-close" => self.none(node).map(|()| Action::CloseWindow)?,
             "reload-config" => self.none(node).map(|()| Action::ReloadConfig)?,
-            "quit" => self.none(node).map(|()| Action::Quit)?,
+            "quit" => match node.entries() {
+                [e] if e.name().is_some_and(|n| n.value() == "confirm") => {
+                    let confirm = e.value().as_bool();
+                    let m = "'confirm' needs #true or #false";
+                    Action::Quit { confirm: confirm.ok_or_else(|| self.error(node, m))? }
+                }
+                _ => self.none(node).map(|()| Action::Quit { confirm: false })?,
+            },
             other => return Err(self.error(node, format!("unknown action '{other}'"))),
         })
     }

@@ -26,7 +26,7 @@ def corner_reach(pixel, x, y):
 
 
 def at_scale(t, app, scale):
-    t.host_command("output", "*", "scale", str(scale))
+    t.host_output("--scale", str(scale))
     size = (round(1280 / scale), round(800 / scale))
     wait("scale", lambda: t.state()["outputs"][0]["scale"] == scale)
     wait("size", lambda: rect_of(t.state()["outputs"][0])[2:] == size)

@@ -9,14 +9,14 @@
 | wl_output, xdg-output | Advertised; one output |
 | xdg-shell | Exercised: toplevels, popups with grabs, client move, maximize, fullscreen. Client-requested resize untested; minimize ignored on purpose |
 | xdg-decoration | Always server-side; the only decoration is a border |
-| wlr-layer-shell | Exercised with waybar, swaybg and an exclusive-keyboard launcher; popups from layers untested |
+| wlr-layer-shell | Exercised with waybar, awww and an exclusive-keyboard launcher; popups from layers untested |
 | linux-dmabuf (v4 feedback when a render node is found) | Advertised; not separately verified |
 | fractional-scale, viewporter | Exercised at scale 1.5 and 2 |
 | cursor-shape | Advertised; shapes shown by the host cursor |
 | wl_data_device | Clipboard exercised; drag and drop untested |
 | primary-selection | Exercised with wl-clipboard |
 | wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
-| ext-session-lock | Exercised with swaylock, including its crash |
+| ext-session-lock | Exercised with a gtk-session-lock client, including its crash, and gtklock |
 | ext-image-copy-capture | Outputs into shm exercised with grim; windows and dmabuf untested |
 | ext-workspace | Exercised with waybar |
 | virtual-keyboard | Exercised |

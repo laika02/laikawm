@@ -3,7 +3,7 @@
 
     tests/nested_shell.py BIN_DIR [--keep DIR]
 
-Like nested_windows.py, but also needs waybar, swaybg and gtk-layer-shell.
+Like nested_windows.py, but also needs waybar, awww and gtk-layer-shell.
 """
 
 import json
@@ -18,10 +18,10 @@ def desktop(t):
     [a] = t.settled(1)
     full = rect_of(a)
 
-    t.start("swaybg", ["swaybg", "-c", "#%02x%02x%02x" % WALLPAPER], **t.inner_env)
+    t.wallpaper("clear", "%02x%02x%02x" % WALLPAPER)
     wait("wallpaper", lambda: t.screenshot("wallpaper")(3, 400) == WALLPAPER)
     assert rect_of(t.window(a["id"])) == full
-    step("swaybg fills the background without taking space")
+    step("awww fills the background without taking space")
 
     config = t.work / "waybar"
     config.mkdir()

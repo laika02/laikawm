@@ -1,8 +1,8 @@
-"""Runs laikawm nested in a private headless Sway and drives it like a user.
+"""Runs laikawm nested in a private headless labwc and drives it like a user.
 
 Everything lives in its own XDG_RUNTIME_DIR without a session bus, so the
-desktop you are sitting at is not involved. Needs sway, alacritty, grim and
-libxkbcommon.
+desktop you are sitting at is not involved. Needs labwc, wlr-randr, alacritty,
+grim and libxkbcommon.
 """
 
 import array
@@ -32,6 +32,17 @@ KEY |= {c: 30 + i for i, c in enumerate("asdfghjkl")}
 KEY |= {c: 44 + i for i, c in enumerate("zxcvbnm")}
 KEY |= {" ": 57, ".": 52, ",": 51, "tab": 15, "down": 108, "up": 103, "-": 12}
 BTN_LEFT, BTN_RIGHT = 0x110, 0x111
+
+# One window that fills the output, and no keys or buttons of its own: naming
+# any replaces the built-in ones.
+HOST = """<labwc_config>
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no"><action name="Maximize"/></windowRule>
+  </windowRules>
+  <keyboard><keybind key="F24"><action name="None"/></keybind></keyboard>
+  <mouse><context name="Root"><mousebind button="Side" action="Press"/></context></mouse>
+</labwc_config>
+"""
 
 
 def us_keymap():
@@ -216,20 +227,19 @@ class Session:
         (directory / "new").rename(directory / name)
 
     def launch(self, options=()):
-        config = self.work / "sway.conf"
-        config.write_text(
-            "xwayland disable\noutput * resolution 1280x800\n"
-            "default_border none\nfocus_follows_mouse no\n"
-        )
+        host = self.work / "labwc"
+        host.mkdir()
+        (host / "rc.xml").write_text(HOST)
         self.start(
-            "sway",
-            ["sway", "-c", str(config)],
+            "labwc",
+            ["labwc", "-C", host],
             WLR_BACKENDS="headless",
             WLR_LIBINPUT_NO_DEVICES="1",
         )
         sockets = lambda: next(p for p in self.runtime.glob("wayland-*") if p.suffix != ".lock")
-        host = wait("host sway", sockets)
+        host = wait("host", sockets)
         self.host_env = {"WAYLAND_DISPLAY": host.name}
+        wait("host output", lambda: self.host_output("--custom-mode", "1280x800") or True)
         self.user = wait("virtual input", lambda: VirtualInput(str(host), (1280, 800)))
 
         terminal = self.work / "terminal"
@@ -282,11 +292,20 @@ class Session:
 
         return wait(f"{count} settled windows", probe)
 
-    def host_command(self, *words):
-        """Has the private Sway around laikawm do something."""
-        [sock] = self.runtime.glob("sway-ipc*")
-        env = self.env | self.host_env | {"SWAYSOCK": str(sock)}
-        subprocess.run(["swaymsg", *words], env=env, check=True, capture_output=True, timeout=5)
+    def host_output(self, *options):
+        """Changes the output of the private compositor around laikawm."""
+        command = ["wlr-randr", "--output", "HEADLESS-1", *options]
+        env = self.env | self.host_env
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=5)
+
+    def wallpaper(self, *command):
+        """Has awww show something, without a transition."""
+        env = self.env | self.inner_env
+        if not any(p.args[0] == "awww-daemon" for p in self.procs):
+            self.start("awww", ["awww-daemon"], **self.inner_env)
+            query = lambda: subprocess.run(["awww", "query"], env=env, capture_output=True)
+            wait("awww", lambda: query().returncode == 0)
+        subprocess.run(["awww", *map(str, command)], env=env, check=True, timeout=10)
 
     def screenshot(self, name, env=None):
         """What the host shows, or with `inner_env` what laikawm captures."""

@@ -383,6 +383,9 @@ impl State {
             popups.push(solid(&self.preview_buffer, r, 0.35));
         }
         let mut all = cursor;
+        if let Some(prompt) = &mut self.prompt {
+            all.extend(prompt.element(renderer, pixels, scale.x).map(Element::from));
+        }
         if let Some(profiler) = &mut self.profiler {
             let name = screen.output.name();
             all.extend(profiler.panel(renderer, &name, pixels, scale.x).map(Element::from));

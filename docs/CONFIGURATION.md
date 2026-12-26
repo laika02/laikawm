@@ -219,7 +219,8 @@ session is locked.
 | `exec` | program and arguments |
 | `exec-sh` | a command line for `sh` |
 | `enter-mode`, `exit-mode` | mode name; none |
-| `reload-config`, `quit` | |
+| `reload-config` | |
+| `quit` | `confirm=#true` asks on screen first: Enter quits, any other key or a click cancels |
 
 ## Window rules
 

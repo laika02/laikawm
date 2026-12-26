@@ -14,11 +14,11 @@ python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_x11.py target/debug        # X11 programs
 ```
 
-The end-to-end tests start a private headless Sway, run laikawm in it with
+The end-to-end tests start a private headless labwc, run laikawm in it with
 real clients, and drive it with a virtual keyboard and pointer. They need
-`sway`, `alacritty`, `grim`, Python 3 and a GPU render node; the desktop one
-also swaylock and waybar, the X11 one xwayland-satellite and tkinter; the second
-PyGObject with GTK 3 and `wl-clipboard`, the third waybar, swaybg and
+`labwc`, `wlr-randr`, `alacritty`, `grim`, Python 3 and a GPU render node; the desktop one
+also gtk-session-lock and waybar, the X11 one xwayland-satellite and tkinter; the second
+PyGObject with GTK 3 and `wl-clipboard`, the third waybar, awww and
 gtk-layer-shell, the fourth GTK 3, the
 fifth GTK 3 and waybar. They are independent and may run at
 the same time; each takes about 10 seconds. `tests/harness.py` has the shared

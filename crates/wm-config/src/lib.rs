@@ -30,7 +30,10 @@ pub enum Action {
     /// Switches all displays on or off. Input switches them on again.
     PowerOutputs(bool),
     NightLight(NightMode),
-    Quit,
+    Quit {
+        /// Ask on screen first.
+        confirm: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
