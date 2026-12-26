@@ -129,31 +129,34 @@ pub struct Published {
     state: Value,
 }
 
-/// A window's description without the fields that change on every frame of a
-/// resize and that no subscriber should be woken for.
-fn essence(window: &Value) -> Value {
-    let mut window = window.clone();
-    if let Some(fields) = window.as_object_mut() {
-        fields.remove("client_size");
-    }
-    window
+/// Whether two descriptions of a window are the same but for the fields that
+/// change on every frame of a resize and that no subscriber should be woken for.
+fn alike(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return a == b };
+    let fields =
+        |w: &'_ serde_json::Map<String, Value>| w.len() - w.contains_key("client_size") as usize;
+    fields(a) == fields(b) && a.iter().all(|(k, v)| k == "client_size" || b.get(k) == Some(v))
 }
 
 /// Describes the difference between two snapshots as events.
 fn changes(old: &Value, new: &Value) -> Vec<Value> {
-    let list = |state: &Value| state["windows"].as_array().cloned().unwrap_or_default();
+    fn list(state: &Value) -> &[Value] {
+        state["windows"].as_array().map_or(&[], Vec::as_slice)
+    }
+    fn find<'a>(list: &'a [Value], id: &Value) -> Option<&'a Value> {
+        list.iter().find(|w| w["id"] == *id)
+    }
     let (before, after) = (list(old), list(new));
-    let find = |list: &[Value], id: &Value| list.iter().find(|w| w["id"] == *id).cloned();
     let mut events = Vec::new();
-    for window in &before {
-        if find(&after, &window["id"]).is_none() {
+    for window in before {
+        if find(after, &window["id"]).is_none() {
             events.push(json!({ "event": "window_closed", "window_id": window["id"] }));
         }
     }
-    for window in &after {
-        match find(&before, &window["id"]) {
+    for window in after {
+        match find(before, &window["id"]) {
             None => events.push(json!({ "event": "window_opened", "window": window })),
-            Some(old) if essence(&old) != essence(window) => {
+            Some(old) if !alike(old, window) => {
                 events.push(json!({ "event": "window_changed", "window": window }));
             }
             Some(_) => {}
@@ -499,5 +502,50 @@ impl State {
             "workspaces": workspaces,
             "windows": windows,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How it was done before, on copies. Must stay as it is.
+    fn essence(window: &Value) -> Value {
+        let mut window = window.clone();
+        if let Some(fields) = window.as_object_mut() {
+            fields.remove("client_size");
+        }
+        window
+    }
+
+    #[test]
+    fn alike_ignores_only_the_client_size() {
+        let mut all = vec![json!(null), json!(1), json!({}), json!([])];
+        for title in ["a", "b"] {
+            for rect in [json!({ "x": 1 }), json!({ "x": 2 }), json!(null)] {
+                all.push(json!({ "id": 1, "title": title, "rect": rect }));
+                for size in [json!([1, 2]), json!([3, 4]), json!(null)] {
+                    all.push(json!({ "id": 1, "title": title, "rect": rect, "client_size": size }));
+                }
+            }
+        }
+        all.push(json!({ "id": 1, "title": "a", "other": null }));
+        all.push(json!({ "id": 1, "title": "a", "client_size": null }));
+        for (a, b) in all.iter().flat_map(|a| all.iter().map(move |b| (a, b))) {
+            assert_eq!(alike(a, b), essence(a) == essence(b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn changes_are_told() {
+        let state = |windows: Value| json!({ "windows": windows, "mode": "default" });
+        let old =
+            state(json!([{ "id": 1, "title": "a" }, { "id": 2 }, { "id": 4, "client_size": 1 }]));
+        let mut new =
+            state(json!([{ "id": 4, "client_size": 2 }, { "id": 1, "title": "b" }, { "id": 3 }]));
+        new["mode"] = json!("resize");
+        let told: Vec<_> = changes(&old, &new).iter().map(|e| e["event"].clone()).collect();
+        assert_eq!(told, ["window_closed", "window_changed", "window_opened", "mode_changed"]);
+        assert!(changes(&new, &new).is_empty());
     }
 }
