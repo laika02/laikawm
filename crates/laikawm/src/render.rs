@@ -117,7 +117,7 @@ impl State {
             return finish(elements, offset);
         }
         let (above, below) = self.shown_layers(screen.id);
-        let mut stack = self.stack_on(screen);
+        let mut stack: Vec<_> = self.stack_on(screen).map(|(id, _)| id).collect();
         let slide = self.slide.as_ref().filter(|s| s.output == screen.id);
         stack.extend(slide.iter().flat_map(|s| &s.guests));
         let next_focus = slide.and_then(|s| s.focus);

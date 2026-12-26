@@ -1,7 +1,7 @@
 //! Compositor state, and the glue between [`Model`] and live surfaces.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     io::Write,
     os::unix::net::UnixStream,
@@ -231,7 +231,8 @@ pub struct State {
     pub ipc_path: PathBuf,
 
     pub model: Model,
-    pub windows: HashMap<WindowId, MappedWindow>,
+    /// Few and looked up all the time, so ordered rather than hashed.
+    pub windows: BTreeMap<WindowId, MappedWindow>,
     /// Visible windows, bottom to top.
     pub stack: Vec<WindowId>,
     /// A layer surface the user clicked to type into.
@@ -423,7 +424,7 @@ impl State {
             socket_name,
             ipc_path,
             model: Model::new(settings.current.layout),
-            windows: HashMap::new(),
+            windows: BTreeMap::new(),
             stack: Vec::new(),
             focused_layer: None,
             unmapped: Vec::new(),
@@ -642,7 +643,7 @@ impl State {
     pub fn window_id(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows
             .iter()
-            .find(|(_, m)| toplevel_surface(m).as_ref() == Some(surface))
+            .find(|(_, m)| m.window.toplevel().is_some_and(|t| t.wl_surface() == surface))
             .map(|(id, _)| *id)
     }
 
@@ -885,13 +886,17 @@ impl State {
                 .surface_under(pos - origin.to_f64(), kind)
                 .map(|(surface, offset)| (surface, (offset + origin).to_f64()))
         };
-        let stack = self.stack_on(self.screen_at(pos)?);
+        let screen = self.screen_at(pos)?;
         let layer = |above| self.layer_under(above, pos).map(|(_, surface, at)| (surface, at));
         // Popups may reach over neighbouring windows, so they come first.
-        let top_down = || stack.iter().rev().filter_map(|id| self.windows.get(id));
-        if let Some(found) =
-            top_down().find_map(|m| hit(m, WindowSurfaceType::POPUP)).or_else(|| layer(true))
-        {
+        let top_down = || self.stack_on(screen).rev().map(|(_, m)| m);
+        let has_popups = |m: &&MappedWindow| {
+            let toplevel = m.window.toplevel();
+            toplevel
+                .is_some_and(|t| PopupManager::popups_for_surface(t.wl_surface()).next().is_some())
+        };
+        let popup = top_down().filter(has_popups).find_map(|m| hit(m, WindowSurfaceType::POPUP));
+        if let Some(found) = popup.or_else(|| layer(true)) {
             return Some(found);
         }
         let Some(mapped) = top_down().find(|m| m.rect.contains(pos.x, pos.y)) else {
@@ -912,9 +917,8 @@ impl State {
         if self.layer_under(true, pos).is_some() {
             return None;
         }
-        let hit =
-            |id: &&WindowId| self.windows.get(id).is_some_and(|m| m.rect.contains(pos.x, pos.y));
-        self.stack_on(self.screen_at(pos)?).iter().rev().find(hit).copied()
+        let mut stack = self.stack_on(self.screen_at(pos)?).rev();
+        stack.find(|(_, m)| m.rect.contains(pos.x, pos.y)).map(|(id, _)| id)
     }
 
     // --- child processes ---------------------------------------------------

@@ -482,10 +482,7 @@ impl State {
 
     /// The surface to tell about the pointer being at a point: none during a
     /// drag, which spares looking for it.
-    fn pointer_target(
-        &self,
-        at: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+    fn pointer_target(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         if self.drag.is_some() { None } else { self.surface_under(at) }
     }
 

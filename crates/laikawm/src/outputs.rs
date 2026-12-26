@@ -234,23 +234,20 @@ impl State {
 
     /// Windows to draw on an output, bottom to top: its own, then floating
     /// ones that reach over from others, unless something is fullscreen.
-    pub fn stack_on(&self, screen: &Screen) -> Vec<WindowId> {
-        if self.lock.is_active() {
-            return Vec::new();
-        }
-        let find = |id: &WindowId| self.windows.get(id);
-        let own = |id: &&WindowId| find(id).is_some_and(|m| m.output == screen.id);
-        let mut stack: Vec<_> = self.stack.iter().filter(own).copied().collect();
-        if !self.fullscreen_on(screen.id) {
-            stack.extend(self.stack.iter().filter(|id| {
-                find(id).is_some_and(|m| {
-                    m.output != screen.id
-                        && m.kind == WindowKind::Floating
-                        && overlap(m.rect, screen.rect()).is_some()
-                })
-            }));
-        }
-        stack
+    pub fn stack_on(
+        &self,
+        screen: &Screen,
+    ) -> impl DoubleEndedIterator<Item = (WindowId, &MappedWindow)> {
+        let (id, area) = (screen.id, screen.rect());
+        let all: &[WindowId] = if self.lock.is_active() { &[] } else { &self.stack };
+        // With a single screen there are no others to reach over from.
+        let alone = self.screens.len() < 2 || self.fullscreen_on(id);
+        let others = if alone { &[] } else { all };
+        let find = |id: &WindowId| Some((*id, self.windows.get(id)?));
+        let own = all.iter().filter_map(find).filter(move |(_, m)| m.output == id);
+        own.chain(others.iter().filter_map(find).filter(move |(_, m)| {
+            m.output != id && m.kind == WindowKind::Floating && overlap(m.rect, area).is_some()
+        }))
     }
 
     /// Whether a fullscreen window covers the bar and wallpaper.

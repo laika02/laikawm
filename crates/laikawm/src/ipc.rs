@@ -421,12 +421,10 @@ impl State {
 
     fn snapshot(&self) -> Value {
         let focused = self.model.focused();
-        let mut ids: Vec<_> = self.windows.keys().copied().collect();
-        ids.sort();
-        let windows: Vec<_> = ids
+        let windows: Vec<_> = self
+            .windows
             .iter()
-            .map(|id| {
-                let m = &self.windows[id];
+            .map(|(id, m)| {
                 let size = m.window.geometry().size;
                 let (app_id, title) = m.window.toplevel().map(identity).unwrap_or_default();
                 json!({
