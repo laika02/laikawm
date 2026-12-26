@@ -3,9 +3,11 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
+    io::Write,
     os::unix::net::UnixStream,
     os::unix::process::CommandExt,
     path::PathBuf,
+    process::Stdio,
     process::{Child, Command as Process},
     sync::Arc,
 };
@@ -16,7 +18,9 @@ use smithay::{
     backend::{
         egl::EGLDevice,
         renderer::{
-            ImportDma, element::solid::SolidColorBuffer, utils::with_renderer_surface_state,
+            ImportDma,
+            element::{Id, solid::SolidColorBuffer},
+            utils::with_renderer_surface_state,
         },
     },
     desktop::{
@@ -83,18 +87,23 @@ use smithay::{
 };
 use wm_config::RuleEffect;
 use wm_core::{
-    Command, CommandError, Direction, Model, Outcome, OutputId, Rect, WindowId, WindowKind, Zoom,
+    Command, CommandError, Direction, Model, Outcome, OutputId, Rect, WindowId, WindowKind,
+    WorkspaceId, Zoom,
 };
 
 use crate::{
+    animation::{Drawn, Ghost, Motion},
     backend::Backend,
+    blur::Backdrop,
     capture::Capture,
     config::Settings,
     cursor::Cursors,
     drag::Drag,
     effects::{Frame, Shaders},
+    hooks::Running,
     ipc::Published,
     lock::Lock,
+    night::Night,
     outputs::Screen,
     workspaces::Watcher,
     xwayland::XWayland,
@@ -127,6 +136,12 @@ pub struct MappedWindow {
     pub shadow: Frame,
     pub shade: Frame,
     pub look: Look,
+    pub backdrop: Id,
+    /// Its way to `rect`, if it is not there yet.
+    pub motion: Option<Motion>,
+    pub drawn: Drawn,
+    /// It has not been given a place before.
+    pub fresh: bool,
     /// For taskbars and for choosing what to capture.
     pub listed: ForeignToplevelHandle,
 }
@@ -135,6 +150,7 @@ pub struct MappedWindow {
 pub struct Look {
     pub opacity: f32,
     pub dim: bool,
+    pub blur: bool,
     /// Instead of the usual border width.
     pub border: Option<i32>,
 }
@@ -144,6 +160,7 @@ impl Look {
         Self {
             opacity: rules.opacity.unwrap_or(1.0) as f32,
             dim: rules.dim.unwrap_or(true),
+            blur: rules.blur.unwrap_or(true),
             border: rules.border,
         }
     }
@@ -153,21 +170,35 @@ impl Look {
     }
 }
 
+/// The part of an outer rectangle that is left for the client.
+pub fn content_in(rect: Rect, border: i32, tab_bar: i32) -> Rect {
+    let r = rect.inset(border);
+    Rect { y: r.y + tab_bar, h: (r.h - tab_bar).max(1), ..r }
+}
+
+/// Where each tab is in the strip on top.
+pub fn tab_rects_in(
+    rect: Rect,
+    border: i32,
+    tab_bar: i32,
+    tabs: &[WindowId],
+) -> Vec<(WindowId, Rect)> {
+    let r = rect.inset(border);
+    let (n, h) = (tabs.len() as i32, (tab_bar - TAB_GAP).max(0));
+    let edge = |i: i32| r.x + (r.w + TAB_GAP) * i / n;
+    let place = |i| Rect::new(edge(i), r.y, (edge(i + 1) - edge(i) - TAB_GAP).max(1), h);
+    tabs.iter().zip(0..).map(|(id, i)| (*id, place(i))).collect()
+}
+
 impl MappedWindow {
     /// Where the window's visible geometry starts, inside the border.
     pub fn content(&self) -> Rect {
-        let r = self.rect.inset(self.border_width);
-        Rect { y: r.y + self.tab_bar, h: (r.h - self.tab_bar).max(1), ..r }
+        content_in(self.rect, self.border_width, self.tab_bar)
     }
 
     /// Where each tab is in the strip on top.
     pub fn tab_rects(&self) -> impl Iterator<Item = (WindowId, Rect)> {
-        let r = self.rect.inset(self.border_width);
-        let (n, h) = (self.tabs.len() as i32, (self.tab_bar - TAB_GAP).max(0));
-        let edge = move |i: i32| r.x + (r.w + TAB_GAP) * i / n;
-        self.tabs.iter().zip(0..).map(move |(id, i)| {
-            (*id, Rect::new(edge(i), r.y, (edge(i + 1) - edge(i) - TAB_GAP).max(1), h))
-        })
+        tab_rects_in(self.rect, self.border_width, self.tab_bar, &self.tabs).into_iter()
     }
 
     /// Where the surface's own origin lies. It differs from `content` when
@@ -205,6 +236,16 @@ pub struct State {
     pub drop_preview: Option<Rect>,
     pub preview_buffer: SolidColorBuffer,
     children: Vec<Child>,
+    pub hooks: Running,
+    pub night: Night,
+
+    /// Pictures of windows that are going away.
+    pub ghosts: Vec<Ghost>,
+    pub backdrops: HashMap<OutputId, Option<Backdrop>>,
+    /// Each output's workspace as of the last `sync`.
+    pub shown_workspaces: HashMap<OutputId, WorkspaceId>,
+    /// The next change of places is not to be animated.
+    pub snap: bool,
 
     pub backend: Backend,
     pub screens: Vec<Screen>,
@@ -322,6 +363,7 @@ impl State {
         VirtualKeyboardManagerState::new::<State, _>(&dh, ClientState::is_trusted);
         SecurityContextState::new::<State, _>(&dh, ClientState::is_trusted);
         crate::workspaces::announce(&dh);
+        crate::night::announce(&dh);
         let clock = Clock::<Monotonic>::new();
         PresentationState::new::<State>(&dh, clock.id() as u32);
         let primary_selection_state = PrimarySelectionState::new::<State>(&dh);
@@ -375,6 +417,12 @@ impl State {
             children: Vec::new(),
             backend,
             screens: Vec::new(),
+            hooks: Running::default(),
+            night: Night::default(),
+            ghosts: Vec::new(),
+            backdrops: HashMap::new(),
+            shown_workspaces: HashMap::new(),
+            snap: false,
             shaders,
             cursors,
             cursor: CursorImageStatus::default_named(),
@@ -452,12 +500,14 @@ impl State {
         Ok(state)
     }
 
-    pub fn quit(&self) {
+    pub fn quit(&mut self) {
+        self.neutral_gamma();
         self.loop_signal.stop();
     }
 
     /// Runs after every batch of events.
     pub fn after_events(&mut self) {
+        self.update_gamma();
         self.draw_monitors();
         self.confirm_lock();
         if self.events_dirty {
@@ -484,6 +534,7 @@ impl State {
     /// Makes surfaces, focus and the screen match the model.
     pub fn sync(&mut self) {
         let placements = self.model.placements();
+        self.plan_animations(&placements);
         self.stack = placements.iter().map(|p| p.window_id).collect();
         self.events_dirty = true;
         let border = self.settings.current.border_width;
@@ -664,6 +715,10 @@ impl State {
             shadow: Frame::default(),
             shade: Frame::default(),
             look: Look::new(&rules),
+            backdrop: Id::new(),
+            motion: None,
+            drawn: Drawn::default(),
+            fresh: true,
             listed,
         };
         self.windows.insert(id, mapped);
@@ -720,6 +775,8 @@ impl State {
         let border = 2 * mapped.border_width;
         let (w, h) = (actual.w + border, actual.h + border);
         if self.model.float_resized(id, w, h, &mapped.anchor) {
+            // The client has this size already.
+            self.snap = true;
             self.sync();
         }
     }
@@ -750,6 +807,7 @@ impl State {
 
     fn unmap(&mut self, id: WindowId) -> Option<MappedWindow> {
         let mapped = self.windows.remove(&id)?;
+        self.fade_out(id, &mapped);
         self.model.remove_window(id);
         self.urgent.remove(&id);
         self.foreign_toplevel_state.remove_toplevel(&mapped.listed);
@@ -818,14 +876,20 @@ impl State {
     /// Starts a client on this instance's sockets. Our own environment is
     /// never modified, so nothing leaks to or from the host session.
     pub fn spawn(&mut self, program: &str, args: &[String]) {
+        let command = self.prepare(program, args);
+        if let Err(e) = self.launch(command) {
+            tracing::error!("cannot start '{program}': {e}");
+        }
+    }
+
+    /// A program with the environment of this session.
+    pub fn prepare(&self, program: &str, args: &[String]) -> Process {
         let mut command = Process::new(program);
         command.args(args);
         for (name, value) in self.environment() {
             command.env(name, value);
         }
-        if let Err(e) = self.launch(command) {
-            tracing::error!("cannot start '{program}': {e}");
-        }
+        command
     }
 
     /// Variables that direct a program to this session.
@@ -868,7 +932,16 @@ impl State {
     }
 
     /// Starts a prepared program on our sockets; returns its process id.
-    pub fn launch(&mut self, mut command: Process) -> std::io::Result<u32> {
+    pub fn launch(&mut self, command: Process) -> std::io::Result<u32> {
+        self.launch_with_input(command, String::new())
+    }
+
+    /// Like `launch`, with something to read on standard input.
+    pub fn launch_with_input(
+        &mut self,
+        mut command: Process,
+        input: String,
+    ) -> std::io::Result<u32> {
         command.env("WAYLAND_DISPLAY", &self.socket_name);
         command.env(wm_ipc::SOCKET_ENV, &self.ipc_path);
         // Another session's servers must not be used silently.
@@ -881,10 +954,20 @@ impl State {
         let unblock = || SigSet::empty().thread_set_mask().map_err(Into::into);
         // SAFETY: only makes one async-signal-safe system call.
         unsafe { command.pre_exec(unblock) };
-        let child = command.stdin(std::process::Stdio::null()).spawn()?;
+        command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() });
+        let mut child = command.spawn()?;
+        if let Some(mut pipe) = child.stdin.take() {
+            // Fits the pipe's buffer, or is cut off: never wait for a reader.
+            rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK)?;
+            let _ = pipe.write_all(input.as_bytes());
+        }
         let pid = child.id();
         self.children.push(child);
         Ok(pid)
+    }
+
+    pub fn is_running(&self, pid: u32) -> bool {
+        self.children.iter().any(|child| child.id() == pid)
     }
 
     pub fn reap_children(&mut self) {

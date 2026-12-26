@@ -1,18 +1,22 @@
 //! laikawm: compositor process.
 
+mod animation;
 mod backend;
+mod blur;
 mod capture;
 mod config;
 mod cursor;
 mod drag;
 mod effects;
 mod handlers;
+mod hooks;
 mod input;
 mod ipc;
 mod layers;
 mod lock;
 mod native;
 mod nested;
+mod night;
 mod outputs;
 mod protocols;
 mod render;
@@ -128,6 +132,7 @@ fn main() -> Result<()> {
     let settings = Settings::new(options.config, options.mod_key);
     let mut state = State::new(&event_loop, display, backend, settings)?;
     state.init_xwayland();
+    state.watch_night_schedule();
     state.watch_config();
 
     event_loop

@@ -6,11 +6,11 @@ use smithay::{
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
             surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
-            utils::CropRenderElement,
+            utils::{CropRenderElement, RescaleRenderElement},
         },
         gles::{
-            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform,
-            UniformName, UniformType, element::PixelShaderElement,
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+            Uniform, UniformName, UniformType, element::PixelShaderElement,
         },
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
@@ -76,8 +76,48 @@ void main() {
 }
 ";
 
+const SHRINK: &str = "
+uniform float alpha;
+varying vec2 v_coords;
+uniform vec2 reach;
+
+void main() {
+    vec4 sum = texture2D(tex, v_coords) * 4.0;
+    sum += texture2D(tex, v_coords - reach);
+    sum += texture2D(tex, v_coords + reach);
+    sum += texture2D(tex, v_coords + vec2(reach.x, -reach.y));
+    sum += texture2D(tex, v_coords - vec2(reach.x, -reach.y));
+    gl_FragColor = sum / 8.0 * alpha;
+}
+";
+
+const GROW: &str = "
+uniform float alpha;
+varying vec2 v_coords;
+uniform vec2 reach;
+uniform vec3 adjust;
+
+void main() {
+    vec4 sum = texture2D(tex, v_coords + vec2(-reach.x * 2.0, 0.0));
+    sum += texture2D(tex, v_coords + vec2(-reach.x, reach.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(0.0, reach.y * 2.0));
+    sum += texture2D(tex, v_coords + vec2(reach.x, reach.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(reach.x * 2.0, 0.0));
+    sum += texture2D(tex, v_coords + vec2(reach.x, -reach.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(0.0, -reach.y * 2.0));
+    sum += texture2D(tex, v_coords + vec2(-reach.x, -reach.y)) * 2.0;
+    vec3 color = sum.rgb / 12.0 * adjust.x;
+    color = (color - 0.5) * adjust.y + 0.5;
+    color = mix(vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))), color, adjust.z);
+    // Nothing is behind the wallpaper.
+    gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0) * alpha;
+}
+";
+
 #[derive(Clone)]
 pub struct Shaders {
+    pub shrink: GlesTexProgram,
+    pub grow: GlesTexProgram,
     surface: GlesTexProgram,
     frame: GlesPixelProgram,
 }
@@ -85,14 +125,22 @@ pub struct Shaders {
 impl Shaders {
     pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
         let name = UniformName::new;
-        let surface = format!(
-            "#version 100\n//_DEFINES_\n#if defined(EXTERNAL)\n\
+        let textured = |body: &str| {
+            format!(
+                "#version 100\n//_DEFINES_\n#if defined(EXTERNAL)\n\
              #extension GL_OES_EGL_image_external : require\n#endif\nprecision highp float;\n\
              #if defined(EXTERNAL)\nuniform samplerExternalOES tex;\n#else\n\
-             uniform sampler2D tex;\n#endif\n{ROUNDED}{SURFACE}"
-        );
+             uniform sampler2D tex;\n#endif\n{ROUNDED}{body}"
+            )
+        };
+        let shrink = renderer
+            .compile_custom_texture_shader(textured(SHRINK), &[name("reach", UniformType::_2f)])?;
+        let grow = renderer.compile_custom_texture_shader(
+            textured(GROW),
+            &[name("reach", UniformType::_2f), name("adjust", UniformType::_3f)],
+        )?;
         let surface = renderer.compile_custom_texture_shader(
-            surface,
+            textured(SURFACE),
             &[
                 name("tex_size", UniformType::_2f),
                 name("src", UniformType::_4f),
@@ -111,7 +159,7 @@ impl Shaders {
                 name("scale", UniformType::_1f),
             ],
         )?;
-        Ok(Self { surface, frame })
+        Ok(Self { shrink, grow, surface, frame })
     }
 }
 
@@ -165,9 +213,13 @@ impl Frame {
     }
 }
 
+/// A surface, stretched while its window is animated, and cut to its tile.
+pub type Content =
+    CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
+
 /// A window's surface with rounded corners.
 pub struct Styled {
-    inner: CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    inner: Content,
     program: GlesTexProgram,
     texture: Size<f64, Buffer>,
     /// The window's content on this output.
@@ -180,16 +232,13 @@ impl Styled {
     /// Gives the element back if it cannot or need not be styled.
     #[allow(clippy::result_large_err)]
     pub fn new(
-        element: WaylandSurfaceRenderElement<GlesRenderer>,
+        element: RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+        texture: Option<Size<f64, Buffer>>,
         shaders: Option<&Shaders>,
         window: Rectangle<i32, Physical>,
         scale: Scale<f64>,
         radius: f32,
-    ) -> Option<Result<Self, CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>> {
-        let texture = match element.texture() {
-            WaylandSurfaceTexture::Texture(texture) => Some(texture.size().to_f64()),
-            WaylandSurfaceTexture::SolidColor(_) => None,
-        };
+    ) -> Option<Result<Self, Content>> {
         let plain = element.transform() == Transform::Normal;
         let inner = CropRenderElement::from_element(element, scale, window)?;
         Some(match (shaders, texture) {
@@ -199,6 +248,106 @@ impl Styled {
             }
             _ => Err(inner),
         })
+    }
+}
+
+/// What the surface shader needs to know to cut `window` out of a texture of
+/// which `src` is shown at `dst`.
+fn rounding(
+    texture: Size<f64, Buffer>,
+    src: Rectangle<f64, Buffer>,
+    dst: Rectangle<i32, Physical>,
+    window: Rectangle<i32, Physical>,
+    radius: f32,
+) -> Vec<Uniform<'static>> {
+    let at = dst.loc - window.loc;
+    let f = |v: f64| v as f32;
+    vec![
+        Uniform::new("tex_size", [f(texture.w), f(texture.h)]),
+        Uniform::new("src", [f(src.loc.x), f(src.loc.y), f(src.size.w), f(src.size.h)]),
+        Uniform::new("dst", [at.x as f32, at.y as f32, dst.size.w as f32, dst.size.h as f32]),
+        Uniform::new("window", [window.size.w as f32, window.size.h as f32]),
+        Uniform::new("radius", radius),
+    ]
+}
+
+/// The size of the texture behind an element, if it has one.
+pub fn texture_size(
+    element: &WaylandSurfaceRenderElement<GlesRenderer>,
+) -> Option<Size<f64, Buffer>> {
+    match element.texture() {
+        WaylandSurfaceTexture::Texture(texture) => Some(texture.size().to_f64()),
+        WaylandSurfaceTexture::SolidColor(_) => None,
+    }
+}
+
+/// Part of a texture, cut to a rounded window.
+pub struct Picture {
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub program: Shaders,
+    pub texture: GlesTexture,
+    pub src: Rectangle<f64, Buffer>,
+    pub dst: Rectangle<i32, Physical>,
+    pub transform: Transform,
+    pub window: Rectangle<i32, Physical>,
+    pub radius: f32,
+    pub alpha: f32,
+}
+
+impl Element for Picture {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.src
+    }
+    fn transform(&self) -> Transform {
+        self.transform
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.dst
+    }
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+    fn kind(&self) -> Kind {
+        Kind::Unspecified
+    }
+}
+
+impl RenderElement<GlesRenderer> for Picture {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let size = self.texture.size().to_f64();
+        let uniforms = rounding(size, self.src, self.dst, self.window, self.radius);
+        let program = Some(&self.program.surface);
+        let (transform, alpha) = (self.transform, self.alpha);
+        frame.render_texture_from_to(
+            &self.texture,
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            transform,
+            alpha,
+            program,
+            &uniforms,
+        )
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
     }
 }
 
@@ -263,21 +412,7 @@ impl RenderElement<GlesRenderer> for Styled {
         // Where the texture lies in the window follows from this element's
         // own geometry; `src` and `dst` may have been cut or moved since.
         let (own_src, own_dst) = (self.inner.src(), self.inner.geometry(self.scale));
-        let at = own_dst.loc - self.window.loc;
-        let f = |v: f64| v as f32;
-        let uniforms = vec![
-            Uniform::new("tex_size", [f(self.texture.w), f(self.texture.h)]),
-            Uniform::new(
-                "src",
-                [f(own_src.loc.x), f(own_src.loc.y), f(own_src.size.w), f(own_src.size.h)],
-            ),
-            Uniform::new(
-                "dst",
-                [at.x as f32, at.y as f32, own_dst.size.w as f32, own_dst.size.h as f32],
-            ),
-            Uniform::new("window", [self.window.size.w as f32, self.window.size.h as f32]),
-            Uniform::new("radius", self.radius),
-        ];
+        let uniforms = rounding(self.texture, own_src, own_dst, self.window, self.radius);
         frame.override_default_tex_program(self.program.clone(), uniforms);
         let result = self.inner.draw(frame, src, dst, damage, opaque_regions, cache);
         frame.clear_tex_program_override();

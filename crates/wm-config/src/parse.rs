@@ -8,11 +8,15 @@ use regex::Regex;
 use wm_core::{Axis, Command, Direction, LayoutParams, WorkspaceId};
 
 use crate::{
-    Action, Bind, Binds, Color, Config, Error, Key, Keyboard, Match, ModKey, OutputConfig, Pointer,
-    Rule, RuleEffect, Shadow, Trigger,
+    Action, Animation, Animations, Bind, Binds, Blur, Color, Config, Curve, Error, Hook, Key,
+    Keyboard, Match, ModKey, NightLight, NightMode, OutputConfig, Pointer, Rule, RuleEffect,
+    Shadow, Trigger,
 };
 
 const MAX_INCLUDE_DEPTH: usize = 16;
+
+const NO_ANIMATION: Animation =
+    Animation { duration: std::time::Duration::ZERO, curve: Curve::LINEAR };
 
 /// Placeholder values; the built-in configuration sets every one of them.
 pub fn base() -> Config {
@@ -26,6 +30,23 @@ pub fn base() -> Config {
         corner_radius: 0,
         dim_inactive: 0.0,
         shadow: Shadow { radius: 0, focused: [0.0; 4], unfocused: [0.0; 4] },
+        blur: Blur {
+            enabled: false,
+            radius: 3.0,
+            passes: 2,
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        },
+        animations: Animations {
+            enabled: false,
+            window_open: NO_ANIMATION,
+            window_close: NO_ANIMATION,
+            window_move: NO_ANIMATION,
+            workspace_switch: NO_ANIMATION,
+        },
+        night_light: NightLight { temperature: 4000, schedule: None },
+        hooks: Vec::new(),
         tab_bar_height: 0,
         tab_active: [1.0; 4],
         tab_inactive: [0.5, 0.5, 0.5, 1.0],
@@ -268,6 +289,16 @@ impl Source<'_> {
                 "off" => Action::PowerOutputs(false),
                 _ => return Err(self.error(node, "'power-outputs' needs \"on\" or \"off\"")),
             },
+            "night-light" => Action::NightLight(match self.string(node)? {
+                "on" => NightMode::On,
+                "off" => NightMode::Off,
+                "auto" => NightMode::Auto,
+                "toggle" => NightMode::Toggle,
+                _ => {
+                    let m = "'night-light' needs \"on\", \"off\", \"auto\" or \"toggle\"";
+                    return Err(self.error(node, m));
+                }
+            }),
             "enter-mode" => Action::EnterMode(self.string(node)?.to_string()),
             "exit-mode" => self.none(node).map(|()| Action::ExitMode)?,
             "window-close" => self.none(node).map(|()| Action::CloseWindow)?,
@@ -294,6 +325,122 @@ impl Source<'_> {
             return Err(self.error(node, format!("'{}' is bound twice", node.name().value())));
         }
         Ok(())
+    }
+
+    fn blur(&self, blur: &mut Blur, node: &KdlNode) -> Result<()> {
+        for n in self.block(node)? {
+            match n.name().value() {
+                "enabled" => blur.enabled = self.boolean(n)?,
+                "radius" => blur.radius = self.float(n, 0.5, 20.0)?,
+                "passes" => blur.passes = self.int(n, 1, 6)?,
+                "brightness" => blur.brightness = self.float(n, 0.0, 2.0)?,
+                "contrast" => blur.contrast = self.float(n, 0.0, 2.0)?,
+                "saturation" => blur.saturation = self.float(n, 0.0, 2.0)?,
+                _ => return Err(self.unknown(n, "blur")),
+            }
+        }
+        Ok(())
+    }
+
+    fn animations(&self, animations: &mut Animations, node: &KdlNode) -> Result<()> {
+        for n in self.block(node)? {
+            let animation = match n.name().value() {
+                "enabled" => {
+                    animations.enabled = self.boolean(n)?;
+                    continue;
+                }
+                "window-open" => &mut animations.window_open,
+                "window-close" => &mut animations.window_close,
+                "window-move" => &mut animations.window_move,
+                "workspace-switch" => &mut animations.workspace_switch,
+                _ => return Err(self.unknown(n, "animations")),
+            };
+            for n in self.block(n)? {
+                match n.name().value() {
+                    "duration-ms" => {
+                        let ms = self.int(n, 0, 5000)?;
+                        animation.duration = std::time::Duration::from_millis(ms as u64);
+                    }
+                    "curve" => animation.curve = self.curve(n)?,
+                    other => return Err(self.error(n, format!("unknown setting '{other}'"))),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn curve(&self, node: &KdlNode) -> Result<Curve> {
+        let number = |v: &KdlValue| v.as_float().or_else(|| v.as_integer().map(|n| n as f64));
+        let curve = match self.args(node)?[..] {
+            [name] => name.as_string().and_then(Curve::named),
+            [a, b, c, d] => match [a, b, c, d].map(number) {
+                [Some(x1), Some(y1), Some(x2), Some(y2)] => {
+                    let time = 0.0..=1.0;
+                    let sane = |y: f64| (-2.0..=3.0).contains(&y);
+                    let valid = time.contains(&x1) && time.contains(&x2) && sane(y1) && sane(y2);
+                    valid.then_some(Curve([x1, y1, x2, y2]))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        curve.ok_or_else(|| {
+            let m = "'curve' needs \"linear\", \"ease\", \"ease-in\", \"ease-out\", \
+                     \"ease-in-out\", or x1 y1 x2 y2 with both x from 0 to 1";
+            self.error(node, m)
+        })
+    }
+
+    fn night_light(&self, night: &mut NightLight, node: &KdlNode) -> Result<()> {
+        let time = |n| -> Result<u32> {
+            let parse = |text: &str| {
+                let (h, m) = text.split_once(':')?;
+                let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+                (h < 24 && m < 60).then_some(h * 60 + m)
+            };
+            parse(self.string(n)?).ok_or_else(|| self.error(n, "times look like \"21:30\""))
+        };
+        let (mut from, mut to) = night.schedule.unzip();
+        for n in self.block(node)? {
+            match n.name().value() {
+                "temperature" => night.temperature = self.int(n, 1000, 10000)?,
+                "from" => from = Some(time(n)?),
+                "to" => to = Some(time(n)?),
+                _ => return Err(self.unknown(n, "night-light")),
+            }
+        }
+        if from.is_some() != to.is_some() {
+            return Err(self.error(node, "a schedule needs both 'from' and 'to'"));
+        }
+        night.schedule = from.zip(to);
+        Ok(())
+    }
+
+    fn hook(&self, node: &KdlNode) -> Result<Hook> {
+        let (mut event, mut app_id) = (None, None);
+        for entry in node.entries() {
+            match (entry.name().map(|n| n.value()), entry.value().as_string()) {
+                (Some("event"), Some(name)) => event = Some(name),
+                (Some("app-id"), Some(pattern)) => {
+                    let regex = Regex::new(pattern)
+                        .map_err(|e| self.error(node, format!("bad pattern: {e}")))?;
+                    app_id = Some(regex);
+                }
+                _ => return Err(self.error(node, "hooks take event=... and app-id=...")),
+            }
+        }
+        let event = event.filter(|e| Hook::EVENTS.contains(e)).ok_or_else(|| {
+            self.error(node, format!("'hook' needs event=, one of {}", Hook::EVENTS.join(", ")))
+        })?;
+        if app_id.is_some() && !event.starts_with("window-") {
+            return Err(self.error(node, "app-id only fits window events"));
+        }
+        // Only programs: a hook that acted directly could trigger itself.
+        let commands = self.actions(node)?.into_iter().map(|action| match action {
+            Action::Exec(words) => Ok(words),
+            _ => Err(self.error(node, "hooks can only 'exec' and 'exec-sh'")),
+        });
+        Ok(Hook { event: event.to_string(), app_id, commands: commands.collect::<Result<_>>()? })
     }
 
     fn gestures(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
@@ -463,6 +610,7 @@ impl Source<'_> {
                 "workspace" => effect.workspace = Some(self.workspace(n)?),
                 "sticky" => effect.sticky = Some(self.boolean(n)?),
                 "dim" => effect.dim = Some(self.boolean(n)?),
+                "blur" => effect.blur = Some(self.boolean(n)?),
                 "border" => effect.border = Some(self.int(n, 0, 50)?),
                 "opacity" => effect.opacity = Some(self.float(n, 0.0, 1.0)?),
                 "size" => {
@@ -534,6 +682,7 @@ impl Source<'_> {
                             }
                             "corner-radius" => config.corner_radius = self.int(n, 0, 100)?,
                             "dim-inactive" => config.dim_inactive = self.float(n, 0.0, 1.0)?,
+                            "blur" => self.blur(&mut config.blur, n)?,
                             "shadow" => {
                                 for n in self.block(n)? {
                                     match n.name().value() {
@@ -558,6 +707,9 @@ impl Source<'_> {
                         }
                     }
                 }
+                "animations" => self.animations(&mut config.animations, node)?,
+                "night-light" => self.night_light(&mut config.night_light, node)?,
+                "hook" => config.hooks.push(self.hook(node)?),
                 "focus" => {
                     for n in self.block(node)? {
                         match n.name().value() {

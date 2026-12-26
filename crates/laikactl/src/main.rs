@@ -19,7 +19,7 @@ Usage: laikactl [--socket PATH] COMMAND
   move DIRECTION               reinsert beyond the neighbour
   move-to-workspace N
   resize DIRECTION PIXELS      move the divider in that direction
-  split horizontal|vertical|toggle|none   split axis for the next window only
+  split horizontal|vertical|toggle|none   how new windows split this tile
   workspace N|next|previous
   float [on|off]               toggle between floating and tiled, or set it
   sticky                       toggle: float on every workspace
@@ -44,6 +44,9 @@ Usage: laikactl [--socket PATH] COMMAND
   swap-outputs DIR             exchange the two visible workspaces
   nested-outputs [N...]        connect exactly these simulated outputs
   outputs on|off               switch all displays on or off
+  night-light on|off|auto|toggle   'auto' follows the configured schedule
+  batch 'COMMAND' 'COMMAND'... change windows and layout in one step: either
+                               all succeed, or nothing happens
   quit                         stop the compositor
   raw METHOD [PARAMS_JSON]
 
@@ -113,6 +116,16 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
         ["reload"] => ("config.reload", json!({})),
+        ["night-light", mode] => ("night_light.set", json!({ "mode": mode })),
+        ["batch", commands @ ..] if !commands.is_empty() => {
+            let commands = commands.iter().map(|text| {
+                let words: Vec<_> = text.split_whitespace().collect();
+                let (method, params, _) =
+                    request(&words).with_context(|| format!("in '{text}'"))?;
+                Ok(json!({ "method": method, "params": params }))
+            });
+            ("layout.batch", json!({ "commands": commands.collect::<Result<Vec<_>>>()? }))
+        }
         ["outputs", "on"] => ("outputs.power", json!({ "on": true })),
         ["outputs", "off"] => ("outputs.power", json!({ "on": false })),
         ["quit"] => ("system.quit", json!({})),

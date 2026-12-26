@@ -25,6 +25,7 @@
 | pointer-constraints, relative-pointer, pointer-gestures | Advertised; need the native backend, untested |
 | input-method, text-input, security-context | Advertised; untested |
 | presentation-time, single-pixel-buffer, alpha-modifier, content-type | Advertised; not separately verified |
+| wlr-gamma-control | Exercised with gammastep, without real gamma tables |
 | linux-drm-syncobj | Native backend only; untested |
 
 ## Smithay coverage at the pinned revision

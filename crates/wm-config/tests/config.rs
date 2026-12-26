@@ -121,6 +121,54 @@ fn includes_merge_in_order() {
 }
 
 #[test]
+fn effects_and_hooks() {
+    let dir = Dir::new("effects");
+    let config = dir
+        .load(
+            r#"
+            appearance { blur { enabled #true; radius 5; passes 3; saturation 1.1; }; }
+            animations {
+                enabled #true
+                window-open { duration-ms 120; curve 0.2 0.8 0.2 1; }
+                workspace-switch { curve "linear"; }
+            }
+            night-light { temperature 3500; from "21:30"; to "06:00"; }
+            hook event="window-opened" app-id="^mpv$" { exec "a" "b"; exec-sh "c d"; }
+            hook event="locked" { exec "e"; }
+            binds { Mod+N { night-light "toggle"; }; }
+            window-rule { match app-id="x"; blur #false; }
+            "#,
+        )
+        .unwrap();
+    assert!(config.blur.enabled && config.blur.passes == 3 && config.blur.contrast == 1.0);
+    let animations = config.animations;
+    assert_eq!(animations.window_open.duration.as_millis(), 120);
+    assert_eq!(animations.window_open.curve, Curve([0.2, 0.8, 0.2, 1.0]));
+    assert_eq!(animations.workspace_switch.curve, Curve::LINEAR);
+    assert!(!animations.workspace_switch.duration.is_zero(), "keeps its default");
+    assert_eq!(config.night_light.schedule, Some((21 * 60 + 30, 6 * 60)));
+    assert_eq!(config.hooks[0].commands, [vec!["a", "b"], vec!["sh", "-c", "c d"]]);
+    assert!(config.hooks[0].matches("window-opened", Some("mpv")));
+    assert!(!config.hooks[0].matches("window-opened", Some("foot")));
+    assert!(!config.hooks[0].matches("window-opened", None));
+    assert!(config.hooks[1].matches("locked", None));
+    assert_eq!(config.rules_for("x", "").blur, Some(false));
+
+    for (text, message) in [
+        ("animations { window-open { curve 2 0 1 1; }; }", "x1 y1 x2 y2"),
+        ("animations { window-open { curve \"bouncy\"; }; }", "ease-out"),
+        ("night-light { from \"20:00\"; }", "both 'from' and 'to'"),
+        ("night-light { from \"24:00\"; to \"7:00\"; }", "21:30"),
+        ("hook event=\"nothing\" { exec \"a\"; }", "window-opened"),
+        ("hook event=\"locked\" { quit; }", "can only 'exec'"),
+        ("hook event=\"locked\" app-id=\"a\" { exec \"a\"; }", "window events"),
+    ] {
+        let e = dir.load(text).unwrap_err();
+        assert!(e.message.contains(message), "{text:?}: {e}");
+    }
+}
+
+#[test]
 fn optional_includes_may_be_missing() {
     let dir = Dir::new("optional");
     let text = "layout { gap-inner 2; }\ninclude \"theme.kdl\" optional=#true";

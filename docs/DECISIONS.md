@@ -103,6 +103,19 @@ Privileged protocols such as this are hidden from sandboxed clients.
 Only the lock program's own unlock request opens the session. If it dies, the
 screen stays blank and another lock program may take over. IPC is refused.
 
+## ADR-18: Animations and blur stay out of the model
+
+Animations interpolate from the last drawn rectangle while the model, clients
+and input are already at the end. A closing window leaves a picture made of
+its last textures. Blur covers only the wallpaper and the layers on it: one
+copy per output, remade when they change, costs nothing while they stand
+still. Blurring other windows too would mean redrawing it with every frame.
+
+## ADR-19: Hooks only run programs
+
+They cannot trigger actions directly, are never waited for, and are limited in
+number and time, so that a hook causing its own event does no harm.
+
 ## Open
 
 - Several GPUs, and whether to add wlr-screencopy for older tools.

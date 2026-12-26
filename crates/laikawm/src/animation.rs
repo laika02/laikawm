@@ -1,0 +1,272 @@
+//! Windows on the move. Animations only change what is drawn: the model,
+//! clients and input already see where things end up.
+
+use std::{collections::HashMap, time::Instant};
+
+use smithay::{
+    backend::renderer::{
+        element::{
+            Element, Id, surface::WaylandSurfaceRenderElement, surface::WaylandSurfaceTexture,
+        },
+        gles::{GlesRenderer, GlesTexture},
+    },
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+};
+use wm_config::{Animation, Color};
+use wm_core::{OutputId, Placement, Rect, WindowId, WindowKind, WorkspaceId};
+
+use crate::{
+    effects::Frame,
+    state::{MappedWindow, State},
+};
+
+/// The size, relative to its own, that a window opens from and closes to.
+const SMALL: f64 = 0.92;
+
+/// A window on its way to its place.
+pub struct Motion {
+    from: Rect,
+    /// Opacity at the start; it always ends at 1.
+    fade: f32,
+    start: Instant,
+    animation: Animation,
+}
+
+/// One texture of a window as it was last drawn.
+#[derive(Clone)]
+pub struct Piece {
+    pub id: Id,
+    pub texture: GlesTexture,
+    pub src: Rectangle<f64, Buffer>,
+    /// Relative to the window's content.
+    pub rect: Rectangle<i32, Physical>,
+    pub transform: Transform,
+}
+
+/// What a window last looked like, for when its surface is gone.
+#[derive(Clone, Default)]
+pub struct Drawn {
+    pub pieces: Vec<Piece>,
+    pub client: Size<i32, Logical>,
+    pub border: Color,
+    pub dim: f32,
+}
+
+/// The picture of a window that is closing or sliding away. Nothing can
+/// interact with it.
+pub struct Ghost {
+    window: WindowId,
+    pub output: OutputId,
+    pub drawn: Drawn,
+    from: Rect,
+    to: Rect,
+    fade: (f32, f32),
+    start: Instant,
+    animation: Animation,
+    pub opacity: f32,
+    pub border_width: i32,
+    pub tab_bar: i32,
+    pub kind: WindowKind,
+    pub blur: bool,
+    pub backdrop: Id,
+    pub ring: Frame,
+    pub shadow: Frame,
+    pub shade: Frame,
+}
+
+fn progress(start: Instant, animation: &Animation, now: Instant) -> f64 {
+    let elapsed = now.saturating_duration_since(start).as_secs_f64();
+    animation.curve.at(elapsed / animation.duration.as_secs_f64().max(1e-3))
+}
+
+fn is_over(start: Instant, animation: &Animation, now: Instant) -> bool {
+    now.saturating_duration_since(start) >= animation.duration
+}
+
+fn between(a: Rect, b: Rect, at: f64) -> Rect {
+    let mix = |a: i32, b: i32| (a as f64 + (b - a) as f64 * at).round() as i32;
+    // Curves may overshoot, but not into nothing.
+    Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w).max(1), mix(a.h, b.h).max(1))
+}
+
+fn mix(a: f32, b: f32, at: f64) -> f32 {
+    (a + (b - a) * at as f32).clamp(0.0, 1.0)
+}
+
+fn small(rect: Rect) -> Rect {
+    let part = |length: i32| ((length as f64 * SMALL) as i32).max(1);
+    Rect { w: part(rect.w), h: part(rect.h), ..rect }.centered_on(rect.center())
+}
+
+fn shifted(rect: Rect, dx: i32) -> Rect {
+    Rect { x: rect.x + dx, ..rect }
+}
+
+impl Piece {
+    pub fn new(
+        element: &WaylandSurfaceRenderElement<GlesRenderer>,
+        content: Point<i32, Physical>,
+        scale: Scale<f64>,
+    ) -> Option<Self> {
+        let WaylandSurfaceTexture::Texture(texture) = element.texture() else { return None };
+        let mut rect = element.geometry(scale);
+        rect.loc -= content;
+        let (src, transform) = (element.src(), element.transform());
+        Some(Self { id: Id::new(), texture: texture.clone(), src, rect, transform })
+    }
+}
+
+impl MappedWindow {
+    /// Where to draw the window now, and how opaque.
+    pub fn visual(&self, now: Instant) -> (Rect, f32) {
+        let Some(m) = &self.motion else { return (self.rect, 1.0) };
+        let at = progress(m.start, &m.animation, now);
+        (between(m.from, self.rect, at), mix(m.fade, 1.0, at))
+    }
+}
+
+impl Ghost {
+    pub fn visual(&self, now: Instant) -> (Rect, f32) {
+        let at = progress(self.start, &self.animation, now);
+        (between(self.from, self.to, at), mix(self.fade.0, self.fade.1, at))
+    }
+
+    fn of(
+        window: WindowId,
+        mapped: &MappedWindow,
+        now: Instant,
+        animation: Animation,
+        slide: Option<i32>,
+    ) -> Option<Self> {
+        if animation.duration.is_zero() || mapped.drawn.pieces.is_empty() {
+            return None;
+        }
+        let (from, fade) = mapped.visual(now);
+        let (to, end) = match slide {
+            Some(dx) => (shifted(mapped.rect, dx), 1.0),
+            None => (small(mapped.rect), 0.0),
+        };
+        Some(Self {
+            window,
+            output: mapped.output,
+            drawn: mapped.drawn.clone(),
+            from,
+            to,
+            fade: (fade, end),
+            start: now,
+            animation,
+            opacity: mapped.look.opacity,
+            border_width: mapped.border_width,
+            tab_bar: mapped.tab_bar,
+            kind: mapped.kind,
+            blur: mapped.look.blur,
+            backdrop: Id::new(),
+            ring: Frame::default(),
+            shadow: Frame::default(),
+            shade: Frame::default(),
+        })
+    }
+}
+
+impl State {
+    /// Whether windows are animated at all at the moment.
+    fn animates(&self) -> bool {
+        self.settings.current.animations.enabled && self.shaders.is_some() && !self.lock.is_active()
+    }
+
+    /// Whether another frame is needed even if nothing else happens.
+    pub fn is_animating(&self) -> bool {
+        !self.ghosts.is_empty() || self.windows.values().any(|m| m.visible && m.motion.is_some())
+    }
+
+    /// Ends the animations that are over. Runs before drawing, so that the
+    /// last frame shows the final state.
+    pub fn settle_animations(&mut self) {
+        let now = Instant::now();
+        self.ghosts.retain(|g| !is_over(g.start, &g.animation, now));
+        for mapped in self.windows.values_mut() {
+            mapped.motion.take_if(|m| is_over(m.start, &m.animation, now));
+        }
+    }
+
+    /// Compares where windows are with where they are about to be, and sets
+    /// them in motion. Runs before `sync` records the new places.
+    pub fn plan_animations(&mut self, placements: &[Placement]) {
+        let shown: HashMap<OutputId, WorkspaceId> =
+            self.model.outputs().map(|o| (o.id, o.workspace)).collect();
+        let before = std::mem::replace(&mut self.shown_workspaces, shown.clone());
+        let snap = std::mem::take(&mut self.snap) || self.drag.is_some();
+        if !self.animates() {
+            self.ghosts.clear();
+            for mapped in self.windows.values_mut() {
+                (mapped.motion, mapped.fresh) = (None, false);
+            }
+            return;
+        }
+        let style = self.settings.current.animations;
+        let now = Instant::now();
+        let widths: HashMap<_, _> = self.model.outputs().map(|o| (o.id, o.rect.w)).collect();
+        // How far an output's new workspace comes from: later ones from the right.
+        let slide = |output: OutputId| -> Option<i32> {
+            let (old, new) = (before.get(&output)?, shown.get(&output)?);
+            let width = *widths.get(&output)?;
+            (old != new).then_some(if new > old { width } else { -width })
+        };
+        let start = |from, fade, animation: Animation| {
+            (!animation.duration.is_zero()).then_some(Motion { from, fade, start: now, animation })
+        };
+        for (id, mapped) in &mut self.windows {
+            let Some(place) = placements.iter().find(|p| p.window_id == *id) else {
+                if !std::mem::take(&mut mapped.visible) {
+                    continue;
+                }
+                let zoomed = placements.iter().any(|p| {
+                    p.output_id == mapped.output
+                        && matches!(p.kind, WindowKind::Maximized | WindowKind::Fullscreen)
+                });
+                let ghost = match slide(mapped.output) {
+                    Some(dx) => Ghost::of(*id, mapped, now, style.workspace_switch, Some(-dx)),
+                    // Merely covered, by another tab or a zoomed window.
+                    None if zoomed || self.model.tabs_of(*id).is_some() => None,
+                    None => Ghost::of(*id, mapped, now, style.window_close, None),
+                };
+                self.ghosts.extend(ghost);
+                mapped.motion = None;
+                continue;
+            };
+            let to = place.rect;
+            let fresh = std::mem::take(&mut mapped.fresh);
+            if fresh {
+                mapped.motion = start(small(to), 0.0, style.window_open);
+            } else if !mapped.visible {
+                // If it was still on its way out, it turns round.
+                let leaving = self.ghosts.iter().position(|g| g.window == *id);
+                let leaving = leaving.map(|i| self.ghosts.swap_remove(i).visual(now));
+                mapped.motion = if let Some(dx) = slide(place.output_id) {
+                    let (from, fade) = leaving.unwrap_or((shifted(to, dx), 1.0));
+                    start(from, fade, style.workspace_switch)
+                } else if place.kind == WindowKind::Floating {
+                    let (from, fade) = leaving.unwrap_or((small(to), 0.0));
+                    start(from, fade, style.window_open)
+                } else {
+                    None
+                };
+            } else if snap || mapped.output != place.output_id {
+                if mapped.rect != to {
+                    mapped.motion = None;
+                }
+            } else if mapped.rect != to {
+                let (from, fade) = mapped.visual(now);
+                mapped.motion = start(from, fade, style.window_move);
+            }
+        }
+    }
+
+    /// Leaves a fading picture where a window has just closed.
+    pub fn fade_out(&mut self, id: WindowId, mapped: &MappedWindow) {
+        if self.animates() && mapped.visible {
+            let animation = self.settings.current.animations.window_close;
+            self.ghosts.extend(Ghost::of(id, mapped, Instant::now(), animation, None));
+        }
+    }
+}

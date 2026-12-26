@@ -33,7 +33,7 @@ use smithay::{
             LoopHandle,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        drm::control::{Device as _, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -238,6 +238,25 @@ impl Native {
         }
     }
 
+    fn crtc_of(&self, output: &str) -> Option<crtc::Handle> {
+        self.monitors.iter().find(|(_, m)| m.name == output).map(|(crtc, _)| *crtc)
+    }
+
+    /// How many entries each of an output's gamma tables has.
+    pub fn gamma_size(&self, output: &str) -> Option<u32> {
+        let info = self.drm_fd().get_crtc(self.crtc_of(output)?).ok()?;
+        Some(info.gamma_length())
+    }
+
+    /// Sets the red, green and blue tables, given one after the other.
+    pub fn set_gamma(&self, output: &str, table: &[u16]) -> std::io::Result<()> {
+        let Some(crtc) = self.crtc_of(output) else { return Ok(()) };
+        let size = table.len() / 3;
+        let (red, rest) = table.split_at(size);
+        let (green, blue) = rest.split_at(size);
+        self.drm_fd().set_gamma(crtc, red, green, blue)
+    }
+
     fn monitor_named(&mut self, name: &str) -> Option<&mut Monitor> {
         self.monitors.values_mut().find(|m| m.name == name)
     }
@@ -411,6 +430,7 @@ impl State {
             }
         }
         self.outputs_changed();
+        self.night.dirty = true;
         self.queue_redraw();
     }
 
@@ -540,6 +560,7 @@ impl State {
             return;
         };
         native.powered = on;
+        self.night.dirty = true;
         for monitor in native.monitors.values_mut() {
             monitor.wanted = true;
             // A frame dropped by switching off is never reported as shown.
@@ -565,6 +586,7 @@ impl State {
         if due.is_empty() {
             return;
         }
+        self.settle_animations();
         for (crtc, name) in due {
             let index = self.screens.iter().position(|s| s.output.name() == name);
             if let Some(index) = index
@@ -576,6 +598,10 @@ impl State {
         }
         self.serve_captures();
         self.popups.cleanup();
+        if self.is_animating() {
+            // Drawn once the frame just queued is on the screen.
+            self.queue_redraw();
+        }
     }
 
     fn retry_later(&mut self) {

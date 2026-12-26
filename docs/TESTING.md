@@ -9,6 +9,7 @@ python3 tests/nested_shell.py target/debug      # bar, launcher, scratchpad
 python3 tests/nested_config.py target/debug     # configuration, rules, events
 python3 tests/nested_outputs.py target/debug    # several outputs, hotplug
 python3 tests/nested_desktop.py target/debug    # lock, capture, effects
+python3 tests/nested_effects.py target/debug    # batches, hooks, night light, animations, blur
 python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_x11.py target/debug        # X11 programs
 ```

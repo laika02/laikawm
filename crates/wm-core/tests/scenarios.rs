@@ -108,6 +108,26 @@ fn manual_layout_keeps_proportions() {
 }
 
 #[test]
+fn batches_commit_together_or_not_at_all() {
+    let mut m = model();
+    let (a, b) = (m.add_window(), m.add_window());
+    let (before, revision) = (m.placements(), m.revision());
+    let good = Command::Resize { direction: Direction::Right, amount: 100 };
+    let swap = Command::Swap { direction: Direction::Left };
+    let bad = Command::Focus { window_id: WindowId(99) };
+
+    let (at, _) = m.apply_all(&[good.clone(), swap.clone(), bad]).unwrap_err();
+    assert_eq!(at, 2);
+    assert_eq!((m.placements(), m.revision(), m.focused()), (before, revision, Some(b)));
+
+    let focus = Command::Focus { window_id: a };
+    assert_eq!(m.apply_all(&[good, swap, focus]), Ok(Outcome::Changed));
+    assert_eq!(m.revision(), revision + 1, "one change");
+    assert_eq!((rect(&m, b).x, rect(&m, b).w, m.focused()), (0, 600, Some(a)));
+    assert_eq!(m.apply_all(&[]), Ok(Outcome::Unchanged));
+}
+
+#[test]
 fn focus_returns_to_the_neighbour_used_last() {
     let mut m = model();
     let (a, top, bottom) = (m.add_window(), m.add_window(), m.add_window());

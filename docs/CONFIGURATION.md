@@ -50,7 +50,9 @@ file with a mistake leaves the old colors; `laikactl config validate` finds it.
 | Block | Settings |
 |---|---|
 | `layout` | `mode` (`"dwindle"` or `"manual"`: rows and columns that only turn where `split` says so), `gap-inner`, `gap-outer` (0-500), `split-ratio` (0.1-0.9, for new splits) |
-| `appearance` | `background`; `border { width; focused; unfocused; urgent; }`; `tabs { height; active; inactive; }`; `corner-radius`; `dim-inactive` (0-1); `shadow { radius; focused; unfocused; }` |
+| `appearance` | `background`; `border { width; focused; unfocused; urgent; }`; `tabs { height; active; inactive; }`; `corner-radius`; `dim-inactive` (0-1); `shadow { radius; focused; unfocused; }`; `blur`, see below |
+| `animations` | See below |
+| `night-light` | `temperature` (1000-10000 K), `from "20:30"` and `to "07:00"` for a schedule |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
 | `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }`; `touchpad` and `mouse`: `natural-scroll`, `middle-emulation`, `left-handed`, `accel-speed`, `accel-profile`; `touchpad` also `tap`, `tap-drag`, `disable-while-typing` |
 | `output "NAME"` | `mode "1920x1080@60"`, `scale`, `position X Y`, `rotation` (0, 90, 180, 270), `vrr`, `enabled`. The name is the connector or `"make model serial"` |
@@ -73,6 +75,63 @@ At the top level there are also:
 - `spawn-sh-at-startup "command line"`: run by `sh`.
 - `xwayland #false`: do not offer X11.
 - `lid-close { ... }` and `lid-open { ... }`: actions, as in a binding.
+
+## Blur
+
+```kdl
+appearance { blur { enabled #true; radius 3; passes 2; }; }
+```
+
+Blurs the wallpaper where a window is translucent, by its own drawing or an
+`opacity` rule. Each of `passes` (1-6) doubles the reach, `radius` (0.5-20)
+fine-tunes it; `brightness`, `contrast` and `saturation` (0-2) adjust the
+result. Other windows below a floating one are not blurred but hidden by the
+blurred wallpaper. Bars and launchers get no blur.
+
+## Animations
+
+```kdl
+animations {
+    enabled #true
+    window-open { duration-ms 150; curve 0.2 0.8 0.2 1.0; }
+}
+```
+
+The others are `window-close`, `window-move` (also resizing) and
+`workspace-switch`. `curve` takes `"linear"`, `"ease"`, `"ease-in"`,
+`"ease-out"`, `"ease-in-out"` or the numbers of a CSS `cubic-bezier()`. A
+duration of 0 turns one off. Only the picture is animated: focus, clicks and
+IPC go by the final places at once. Dragging is never animated.
+
+## Night light
+
+The `night-light` action, `laikactl night-light` or the schedule switch it.
+What is set by hand lasts until the schedule next changes. Programs such as
+gammastep work too and have precedence on the outputs they control. Quitting
+or switching to another console takes the tint off. Nested sessions keep track of it but show no difference.
+
+## Hooks
+
+```kdl
+hook event="output-connected" { exec "my-monitor-script"; }
+hook event="window-opened" app-id="^mpv$" { exec-sh "makoctl mode -a quiet"; }
+```
+
+The program gets one line of JSON on standard input, with `event` and:
+
+| Event | Also has |
+|---|---|
+| `window-opened`, `window-closed`, `window-focused` | `window`, as in `state.get` |
+| `workspace-switched` | `workspace`, `previous`: numbers |
+| `output-connected`, `output-disconnected` | `output` |
+| `mode-changed`, `config-changed` | `mode`, `config` |
+| `locked`, `unlocked` | |
+
+`LAIKAWM_EVENT` holds the event's name. `app-id` limits window events to
+matching windows. Outputs present at startup cause no event. While locked,
+only `locked` runs; the rest follows after unlocking. Hooks are stopped after
+30 seconds. At most 16 run at once and 60 start within 3 seconds; more are
+skipped with a warning, which usually means a hook causes its own event.
 
 ## Bindings
 
@@ -105,6 +164,7 @@ session is locked.
 | `workspace-back-and-forth`, `workspace-next`, `workspace-previous` | |
 | `float` | `#true` or `#false` |
 | `power-outputs` | `"on"` or `"off"` |
+| `night-light` | `"on"`, `"off"`, `"auto"` (by schedule), `"toggle"` |
 | `focus-output`, `move-to-output`, `move-workspace-to-output`, `swap-outputs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `float-toggle`, `focus-layer-toggle`, `sticky-toggle` | |
 | `maximize-toggle`, `fullscreen-toggle` | |
@@ -132,6 +192,6 @@ anchored. If several rules apply, later ones win setting by setting.
 
 Settings: `floating`, `size` (content, floating windows only), `workspace`,
 `maximized`, `fullscreen`, `sticky`, `border` (width), `opacity` (0-1), `dim`
-(`#false` exempts from `dim-inactive`). Rules apply when a window opens; later
-title changes have no effect. Changed `border`, `opacity` and `dim` rules also
+(`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it). Rules apply when a window opens; later
+title changes have no effect. Changed `border`, `opacity`, `dim` and `blur` rules also
 reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.

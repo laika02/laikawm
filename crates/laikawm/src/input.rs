@@ -107,6 +107,7 @@ impl State {
                 let _ = self.reload_config();
             }
             Action::PowerOutputs(on) => self.power_outputs(on),
+            Action::NightLight(mode) => self.set_night_light(mode, None),
             Action::Quit => self.quit(),
         }
     }
@@ -331,6 +332,7 @@ impl State {
             Some(Press::Bind(bind)) => self.trigger(code, bind),
             Some(Press::CancelDrag) => self.cancel_drag(),
             Some(Press::Terminal(number)) => {
+                self.neutral_gamma();
                 if let Some(native) = self.backend.native() {
                     native.change_vt(number);
                 }

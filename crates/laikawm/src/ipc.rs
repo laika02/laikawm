@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
+use wm_config::NightMode;
 use wm_core::{Command, WindowId};
 use wm_ipc::{MAX_REQUEST, PROTOCOL_VERSION, RpcError};
 
@@ -83,6 +84,24 @@ struct PowerParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NightParams {
+    mode: String,
+    temperature: Option<i32>,
+}
+
+/// More would only be a mistake.
+const MAX_BATCH: usize = 256;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchParams {
+    commands: Vec<Value>,
+    /// Refuse if anything has changed since this revision.
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CloseParams {
     window_id: Option<WindowId>,
 }
@@ -124,7 +143,7 @@ fn changes(old: &Value, new: &Value) -> Vec<Value> {
             Some(_) => {}
         }
     }
-    for part in ["workspaces", "outputs", "mode", "config"] {
+    for part in ["workspaces", "outputs", "mode", "config", "night_light"] {
         if old[part] != new[part] {
             events.push(json!({ "event": format!("{part}_changed"), part: new[part] }));
         }
@@ -140,10 +159,24 @@ impl State {
         if self.lock.is_active() {
             return;
         }
-        if !std::mem::take(&mut self.events_dirty) || self.subscribers.is_empty() {
+        if !std::mem::take(&mut self.events_dirty) {
+            return;
+        }
+        if self.subscribers.is_empty() && !self.has_hooks() {
+            self.published.state = Value::Null;
             return;
         }
         let state = self.snapshot();
+        if self.published.state.is_null() {
+            // Nobody has been following: start from here.
+            self.published.state = state;
+            return;
+        }
+        if self.has_hooks() {
+            let old = std::mem::take(&mut self.published.state);
+            self.run_hooks_between(&old, &state);
+            self.published.state = old;
+        }
         let mut text = String::new();
         for mut event in changes(&self.published.state, &state) {
             self.published.seq += 1;
@@ -262,6 +295,23 @@ impl State {
                 self.power_outputs(params.on);
                 Ok(json!({ "outcome": "changed" }))
             }
+            "night_light.set" => {
+                let params: NightParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let mode = match params.mode.as_str() {
+                    "on" => NightMode::On,
+                    "off" => NightMode::Off,
+                    "auto" => NightMode::Auto,
+                    "toggle" => NightMode::Toggle,
+                    _ => return Err(RpcError::invalid_params("mode: on, off, auto or toggle")),
+                };
+                if params.temperature.is_some_and(|t| !(1000..=10000).contains(&t)) {
+                    return Err(RpcError::invalid_params("temperature: 1000 to 10000"));
+                }
+                self.set_night_light(mode, params.temperature);
+                Ok(json!({ "outcome": "changed" }))
+            }
+            "layout.batch" => self.apply_batch(params),
             "state.get" => Ok(self.snapshot()),
             "config.reload" => {
                 self.reload_config().map_err(RpcError::failed)?;
@@ -296,6 +346,34 @@ impl State {
             }
             _ => Err(RpcError::method_not_found(method)),
         }
+    }
+
+    /// Performs several commands as one change, or none of them.
+    fn apply_batch(&mut self, params: Value) -> Result<Value, RpcError> {
+        let params: BatchParams =
+            serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        if params.commands.len() > MAX_BATCH {
+            return Err(RpcError::invalid_params(format!("at most {MAX_BATCH} commands")));
+        }
+        let mut commands = Vec::new();
+        for (i, mut command) in params.commands.into_iter().enumerate() {
+            if let Some(fields) = command.as_object_mut() {
+                fields.entry("params").or_insert_with(|| json!({}));
+            }
+            let command: Command = serde_json::from_value(command)
+                .map_err(|e| RpcError::invalid_params(format!("command {}: {e}", i + 1)))?;
+            commands.push(command);
+        }
+        let revision = self.model.revision();
+        if params.expected_revision.is_some_and(|expected| expected != revision) {
+            return Err(RpcError::failed(format!("the revision is {revision} by now")));
+        }
+        let outcome = self
+            .model
+            .apply_all(&commands)
+            .map_err(|(i, e)| RpcError::failed(format!("command {}: {e}", i + 1)))?;
+        self.sync();
+        Ok(json!({ "outcome": outcome, "revision": self.model.revision() }))
     }
 
     fn snapshot(&self) -> Value {
@@ -356,6 +434,8 @@ impl State {
                     }),
                     "make": output.map(|o| o.physical_properties().make),
                     "model": output.map(|o| o.physical_properties().model),
+                    // By a program such as gammastep, instead of the night light.
+                    "gamma_controlled": self.gamma_is_controlled(&o.name),
                     "scale": output.map(|o| o.current_scale().fractional_scale()),
                 })
             })
@@ -366,6 +446,11 @@ impl State {
             "config": {
                 "path": self.settings.path,
                 "error": self.settings.error,
+            },
+            "night_light": {
+                "on": self.night_is_on(),
+                "mode": self.night_mode(),
+                "temperature": self.night_temperature(),
             },
             "outputs": outputs,
             "workspaces": workspaces,

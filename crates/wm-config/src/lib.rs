@@ -1,5 +1,6 @@
 //! Configuration: KDL text in, validated [`Config`] out, or one precise error.
 
+mod effects;
 mod keys;
 mod parse;
 
@@ -11,6 +12,7 @@ use std::{
 use regex::Regex;
 use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
+pub use effects::{Animation, Animations, Blur, Curve, Hook, NightLight, NightMode};
 pub use keys::{Key, ModKey, Mods};
 
 /// The configuration used when the user has none.
@@ -27,6 +29,7 @@ pub enum Action {
     ReloadConfig,
     /// Switches all displays on or off. Input switches them on again.
     PowerOutputs(bool),
+    NightLight(NightMode),
     Quit,
 }
 
@@ -120,6 +123,7 @@ pub struct RuleEffect {
     pub opacity: Option<f64>,
     /// Whether to dim it while it has no focus.
     pub dim: Option<bool>,
+    pub blur: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +145,10 @@ pub struct Config {
     /// How much darker windows without focus are, from 0 to 1.
     pub dim_inactive: f64,
     pub shadow: Shadow,
+    pub blur: Blur,
+    pub animations: Animations,
+    pub night_light: NightLight,
+    pub hooks: Vec<Hook>,
     pub tab_bar_height: i32,
     pub tab_active: Color,
     pub tab_inactive: Color,
@@ -224,6 +232,7 @@ impl Config {
                 out.border = e.border.or(out.border);
                 out.opacity = e.opacity.or(out.opacity);
                 out.dim = e.dim.or(out.dim);
+                out.blur = e.blur.or(out.blur);
             }
         }
         out

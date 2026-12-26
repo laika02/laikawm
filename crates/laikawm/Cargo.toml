@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 calloop = { version = "0.14.5", features = ["signals"] }
+libc = "0.2"
 nix = { version = "0.31", features = ["signal"] }
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true

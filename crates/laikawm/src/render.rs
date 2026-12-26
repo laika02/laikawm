@@ -4,24 +4,28 @@ use smithay::{
     backend::renderer::{
         Color32F,
         element::{
-            AsRenderElements, Kind,
+            AsRenderElements, Id, Kind,
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::{CropRenderElement, Relocate, RelocateRenderElement},
+            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::{GlesRenderer, element::PixelShaderElement},
+        utils::CommitCounter,
     },
     desktop::{PopupManager, layer_map_for_output},
     render_elements,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::shell::wlr_layer::Layer,
 };
+use wm_config::Color;
 use wm_core::{Rect, WindowId, WindowKind};
 
 use crate::{
-    effects::{FILL, Styled},
-    state::{State, toplevel_surface},
+    animation::{Drawn, Piece},
+    blur::Backdrop,
+    effects::{Content, FILL, Picture, Styled, texture_size},
+    state::{State, content_in, tab_rects_in, toplevel_surface},
 };
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
@@ -31,7 +35,8 @@ pub type OutputElement = RelocateRenderElement<CropRenderElement<Element>>;
 render_elements! {
     pub Element<=GlesRenderer>;
     Popup = Surface,
-    Window = CropRenderElement<Surface>,
+    Window = Content,
+    Picture = Picture,
     Solid = SolidColorRenderElement,
     Styled = Styled,
     Shape = PixelShaderElement,
@@ -48,6 +53,12 @@ fn border_strips(tile: Rect, b: i32) -> [Rect; 4] {
         Rect::new(x, y + b, b, side),
         Rect::new(x + w - b, y + b, b, side),
     ]
+}
+
+/// A color made more transparent.
+fn faded(color: Color, fade: f32) -> Color {
+    let [r, g, b, a] = color;
+    [r, g, b, a * fade]
 }
 
 impl State {
@@ -68,13 +79,13 @@ impl State {
         } else {
             Vec::new()
         };
-        let finish = |elements: Vec<Element>| {
+        let finish = |elements: Vec<Element>, offset: Point<i32, Physical>| {
             let screen = Rectangle::from_size(pixels);
             elements
                 .into_iter()
                 .filter_map(|e| CropRenderElement::from_element(e, scale, screen))
                 .map(|e| RelocateRenderElement::from_element(e, offset, Relocate::Relative))
-                .collect()
+                .collect::<Vec<_>>()
         };
         let screen = &self.screens[index];
         if self.lock.is_active() {
@@ -89,7 +100,7 @@ impl State {
                     Kind::Unspecified,
                 ));
             }
-            return finish(elements);
+            return finish(elements, offset);
         }
         let (above, below) = self.shown_layers(screen.id);
         let stack = self.stack_on(screen);
@@ -117,6 +128,44 @@ impl State {
         };
         let mut overlay = draw_layers(above);
         let mut underlay = draw_layers(below);
+        let blur = Some(style.blur).filter(|b| b.enabled).zip(shaders);
+        let backdrop = self.backdrops.entry(screen.id).or_default();
+        match blur {
+            Some((blur, shaders)) => {
+                let behind = finish(draw_layers(below), Point::default());
+                let background = style.background.into();
+                let made = Backdrop::update(
+                    backdrop, renderer, shaders, &behind, pixels, scale.x, blur, background,
+                );
+                if let Err(e) = made {
+                    tracing::warn!("blur: {e:#}");
+                    *backdrop = None;
+                }
+            }
+            None => *backdrop = None,
+        }
+        let backdrop = backdrop.as_ref();
+        // The part of the blurred wallpaper that is behind a window.
+        let behind = |id: &Id, clip: Rectangle<i32, Physical>, radius, alpha| {
+            let (backdrop, (_, shaders)) = backdrop.zip(blur)?;
+            Some(Element::from(Picture {
+                id: id.clone(),
+                commit: backdrop.commit,
+                program: shaders.clone(),
+                texture: backdrop.texture.clone(),
+                src: Rectangle::new(
+                    (clip.loc.x as f64, clip.loc.y as f64).into(),
+                    (clip.size.w as f64, clip.size.h as f64).into(),
+                ),
+                dst: clip,
+                transform: Transform::Normal,
+                window: clip,
+                radius,
+                alpha,
+            }))
+        };
+        let now = std::time::Instant::now();
+        let keep_pieces = style.animations.enabled && shaders.is_some();
 
         let mut popups: Vec<Element> = Vec::new();
         let mut tiles: Vec<Element> = Vec::new();
@@ -127,10 +176,13 @@ impl State {
             let Some(surface) = toplevel_surface(mapped) else {
                 continue;
             };
-            let origin = mapped.surface_origin();
+            let (rect, fade) = mapped.visual(now);
+            let c = content_in(rect, mapped.border_width, mapped.tab_bar);
+            let geometry = mapped.window.geometry();
+            let origin = Point::from((c.x, c.y)) - geometry.loc;
 
             for (popup, offset) in PopupManager::popups_for_surface(&surface) {
-                let at = origin + mapped.window.geometry().loc + offset - popup.geometry().loc;
+                let at = origin + geometry.loc + offset - popup.geometry().loc;
                 popups.extend(render_elements_from_surface_tree::<_, Element>(
                     renderer,
                     popup.wl_surface(),
@@ -143,7 +195,6 @@ impl State {
 
             // Clients may be larger than their tile, briefly or for good;
             // never let them paint over a neighbour.
-            let c = mapped.content();
             let clip: Rectangle<i32, Physical> =
                 Rectangle::<i32, Logical>::new(Point::from((c.x, c.y)) - corner, (c.w, c.h).into())
                     .to_physical_precise_round(scale);
@@ -152,9 +203,17 @@ impl State {
                 &surface,
                 physical(origin),
                 scale,
-                mapped.look.opacity,
+                mapped.look.opacity * fade,
                 Kind::Unspecified,
             );
+            // While a window changes size, what the client last drew fills it.
+            let stretch = |to: i32, from: i32| match mapped.motion {
+                Some(_) => to as f64 / from.max(1) as f64,
+                None => 1.0,
+            };
+            let stretch =
+                Scale::from((stretch(c.w, geometry.size.w), stretch(c.h, geometry.size.h)));
+            let pivot = clip.loc;
             // Under a tab strip or fullscreen, corners stay square.
             let fullscreen = mapped.kind == WindowKind::Fullscreen;
             let radius = if fullscreen || shaders.is_none() { 0 } else { style.corner_radius };
@@ -167,34 +226,49 @@ impl State {
                 && !active
                 && !fullscreen
             {
-                let black = [0.0, 0.0, 0.0, style.dim_inactive as f32];
+                let black = [0.0, 0.0, 0.0, style.dim_inactive as f32 * fade];
                 let r = px(inner_radius);
                 let shade = &mut mapped.shade;
                 tiles.push(shade.draw(shaders, c, corner, black, r, FILL, 0, scale.x).into());
             }
-            tiles.extend(elements.into_iter().filter_map(|e| {
-                let styled = Styled::new(e, shaders, clip, scale, px(inner_radius))?;
-                Some(styled.map_or_else(Element::from, Element::from))
-            }));
-
-            if mapped.tab_bar > 0 {
-                let rects: Vec<_> = mapped.tab_rects().collect();
-                mapped.tab_buffers.resize_with(rects.len(), Default::default);
-                for (buffer, (tab, r)) in mapped.tab_buffers.iter_mut().zip(rects) {
-                    let color = if tab == *id { style.tab_active } else { style.tab_inactive };
-                    buffer.update(Size::from((r.w, r.h)), color);
-                    tiles.push(solid(buffer, r, 1.0));
-                }
-            }
-
-            let color = if active {
+            let border = if active {
                 style.border_focused
             } else if self.urgent.contains(id) {
                 style.border_urgent
             } else {
                 style.border_unfocused
             };
-            let (rect, width) = (mapped.rect, mapped.border_width);
+            if keep_pieces {
+                let dims = style.dim_inactive > 0.0 && mapped.look.dim && !active && !fullscreen;
+                mapped.drawn = Drawn {
+                    pieces: elements.iter().filter_map(|e| Piece::new(e, pivot, scale)).collect(),
+                    client: geometry.size,
+                    border,
+                    dim: if dims { style.dim_inactive as f32 } else { 0.0 },
+                };
+            }
+            tiles.extend(elements.into_iter().filter_map(|e| {
+                let texture = texture_size(&e);
+                let e = RescaleRenderElement::from_element(e, pivot, stretch);
+                let styled = Styled::new(e, texture, shaders, clip, scale, px(inner_radius))?;
+                Some(styled.map_or_else(Element::from, Element::from))
+            }));
+            if mapped.look.blur && !fullscreen {
+                tiles.extend(behind(&mapped.backdrop, clip, px(inner_radius), fade));
+            }
+
+            if mapped.tab_bar > 0 {
+                let rects = tab_rects_in(rect, mapped.border_width, mapped.tab_bar, &mapped.tabs);
+                mapped.tab_buffers.resize_with(rects.len(), Default::default);
+                for (buffer, (tab, r)) in mapped.tab_buffers.iter_mut().zip(rects) {
+                    let color = if tab == *id { style.tab_active } else { style.tab_inactive };
+                    buffer.update(Size::from((r.w, r.h)), color);
+                    tiles.push(solid(buffer, r, fade));
+                }
+            }
+
+            let color = faded(border, fade);
+            let width = mapped.border_width;
             let outer_radius = if radius > 0 { radius + width } else { 0 };
             let shadow = &style.shadow;
             let mut cast = None;
@@ -202,7 +276,7 @@ impl State {
                 && shadow.radius > 0
                 && !fullscreen
             {
-                let color = if active { shadow.focused } else { shadow.unfocused };
+                let color = faded(if active { shadow.focused } else { shadow.unfocused }, fade);
                 let (r, reach) = (px(outer_radius), shadow.radius);
                 let shape = &mut mapped.shadow;
                 cast = Some(shape.draw(shaders, rect, corner, color, r, 0.0, reach, scale.x));
@@ -218,12 +292,69 @@ impl State {
                 tiles.extend(cast.map(Element::from));
                 continue;
             }
-            let strips = border_strips(mapped.rect, mapped.border_width);
+            let strips = border_strips(rect, width);
             for (buffer, strip) in mapped.border.iter_mut().zip(strips) {
                 buffer.update(Size::from((strip.w, strip.h)), color);
                 tiles.push(solid(buffer, strip, 1.0));
             }
             tiles.extend(cast.map(Element::from));
+        }
+        let mut leaving: Vec<Element> = Vec::new();
+        let shown = self.ghosts.iter_mut().filter(|g| g.output == screen.id);
+        for (ghost, shaders) in shown.rev().filter_map(|g| Some((g, shaders?))) {
+            let (rect, fade) = ghost.visual(now);
+            let width = ghost.border_width;
+            let c = content_in(rect, width, ghost.tab_bar);
+            let clip: Rectangle<i32, Physical> =
+                Rectangle::<i32, Logical>::new(Point::from((c.x, c.y)) - corner, (c.w, c.h).into())
+                    .to_physical_precise_round(scale);
+            let px = |length: i32| (length as f64 * scale.x) as f32;
+            let fullscreen = ghost.kind == WindowKind::Fullscreen;
+            let radius = if fullscreen { 0 } else { style.corner_radius };
+            let outer = if radius > 0 { px(radius + width) } else { 0.0 };
+            let radius = if ghost.tab_bar > 0 { 0.0 } else { px(radius) };
+            if ghost.drawn.dim > 0.0 {
+                let black = [0.0, 0.0, 0.0, ghost.drawn.dim * fade];
+                let shade = &mut ghost.shade;
+                leaving
+                    .push(shade.draw(shaders, c, corner, black, radius, FILL, 0, scale.x).into());
+            }
+            let client = ghost.drawn.client;
+            let stretch = Scale::from((
+                c.w as f64 / client.w.max(1) as f64,
+                c.h as f64 / client.h.max(1) as f64,
+            ));
+            leaving.extend(ghost.drawn.pieces.iter().map(|piece| {
+                let mut dst = piece.rect.to_f64().upscale(stretch).to_i32_round();
+                dst.loc += clip.loc;
+                Element::from(Picture {
+                    id: piece.id.clone(),
+                    commit: CommitCounter::default(),
+                    program: shaders.clone(),
+                    texture: piece.texture.clone(),
+                    src: piece.src,
+                    dst,
+                    transform: piece.transform,
+                    window: clip,
+                    radius,
+                    alpha: ghost.opacity * fade,
+                })
+            }));
+            if ghost.blur && !fullscreen {
+                leaving.extend(behind(&ghost.backdrop, clip, radius, fade));
+            }
+            if width > 0 {
+                let color = faded(ghost.drawn.border, fade);
+                let (ring, w) = (&mut ghost.ring, px(width));
+                leaving.push(ring.draw(shaders, rect, corner, color, outer, w, 0, scale.x).into());
+            }
+            if style.shadow.radius > 0 && !fullscreen {
+                let (color, reach) = (faded(style.shadow.unfocused, fade), style.shadow.radius);
+                let cast = &mut ghost.shadow;
+                leaving.push(
+                    cast.draw(shaders, rect, corner, color, outer, 0.0, reach, scale.x).into(),
+                );
+            }
         }
         if let Some(r) = self.drop_preview {
             self.preview_buffer.update(Size::from((r.w, r.h)), style.border_focused);
@@ -233,9 +364,10 @@ impl State {
         // Launchers and menus of bars go above everything windows show.
         all.append(&mut popups);
         all.append(&mut overlay);
+        all.append(&mut leaving);
         all.append(&mut tiles);
         all.append(&mut underlay);
-        finish(all)
+        finish(all, offset)
     }
 
     /// Shown where nothing else is.

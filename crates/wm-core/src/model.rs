@@ -997,6 +997,23 @@ impl Model {
         trial.placement(window_id).map(|p| p.rect)
     }
 
+    /// Commits all commands as one change, or none of them: an error names
+    /// the first one that failed.
+    pub fn apply_all(&mut self, commands: &[Command]) -> Result<Outcome, (usize, CommandError)> {
+        let mut trial = self.clone();
+        let mut outcome = Outcome::Unchanged;
+        for (i, command) in commands.iter().enumerate() {
+            if trial.apply(command).map_err(|e| (i, e))? == Outcome::Changed {
+                outcome = Outcome::Changed;
+            }
+        }
+        if outcome == Outcome::Changed {
+            trial.revision = self.revision + 1;
+            *self = trial;
+        }
+        Ok(outcome)
+    }
+
     /// Validates and commits one command. Errors leave the state untouched.
     pub fn apply(&mut self, command: &Command) -> Result<Outcome, CommandError> {
         let changed = match *command {

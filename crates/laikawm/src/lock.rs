@@ -76,9 +76,13 @@ impl SessionLockHandler for State {
 
     fn unlock(&mut self) {
         tracing::info!("session unlocked");
+        let was_locked = matches!(self.lock, Lock::Closed(_));
         self.lock = Lock::Open;
         self.forget_lock_surfaces();
         self.sync();
+        if was_locked {
+            self.run_hooks("unlocked", serde_json::json!({}));
+        }
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
@@ -148,6 +152,7 @@ impl State {
             locker.lock();
             self.events_dirty = true;
             tracing::info!("session locked");
+            self.run_hooks("locked", serde_json::json!({}));
         }
     }
 

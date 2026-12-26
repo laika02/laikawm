@@ -48,6 +48,8 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `workspace.next`, `workspace.previous` | | `workspace next`, `workspace previous` |
 | `window.set_floating` | `floating` | `float on`, `float off` |
 | `layout.toggle_split_next` | | `split toggle` |
+| `layout.batch` | `commands`, `expected_revision` (optional) | `batch 'COMMAND' ...` |
+| `night_light.set` | `mode`: `on`, `off`, `auto`, `toggle`; `temperature` (optional) | `night-light MODE` |
 | `outputs.power` | `on` | `outputs on`, `outputs off` |
 | `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |
 | `workspace.swap_with_output` | `direction` | `swap-outputs DIR` |
@@ -71,6 +73,22 @@ the same `name`. `nested.set_outputs` exists for testing in the nested backend.
 `outcome` is `changed`; `unchanged` when valid but without effect, such as
 focusing past the last tile; or `requested` for close, which the client may
 refuse.
+
+## Several changes at once
+
+`layout.batch` takes up to 256 commands of the kinds `window.*`, `layout.*`,
+`tabs.*`, `scratchpad.*`, `workspace.*` and `output.*`, except `window.close`.
+They take effect as one change with one new revision, or not at all; the error
+names the first command that failed, counting from 1.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"layout.batch","params":{"expected_revision":12,
+ "commands":[{"method":"window.focus","params":{"window_id":3}},{"method":"window.toggle_floating"}]}}
+```
+
+(On one line in reality.) With `expected_revision`, the batch is refused if
+the layout has changed since that `state.get`. In a shell:
+`laikactl batch 'focus-window 3' 'resize right 100' 'swap left'`.
 
 While the session is locked, only `system.version` and `outputs.power` are
 answered, and events wait until it is unlocked.
@@ -96,6 +114,7 @@ answered, and events wait until it is unlocked.
 | `window_closed` | `window_id` |
 | `workspaces_changed`, `outputs_changed` | `workspaces`, `outputs`, complete |
 | `mode_changed` | `mode`, null for the normal one |
+| `night_light_changed` | `night_light`: `on`, `mode`, `temperature` |
 | `config_changed` | `config`: `path` and `error` |
 
 `seq` rises by one per event; the first follows the `seq` of the reply. Events
@@ -104,4 +123,4 @@ of only `client_size` sends nothing. A subscriber that stops reading is
 disconnected once its socket buffer is full; subscribe again to resume from a
 new snapshot.
 
-Not implemented: event filters, atomic layout edits.
+Not implemented: event filters.

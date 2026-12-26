@@ -177,6 +177,7 @@ impl State {
             });
         }
         self.layers_changed();
+        self.backdrops.retain(|id, _| self.screens.iter().any(|s| s.id == *id));
         self.sync();
         // The pointer must not be left where a screen used to be.
         let at = self.seat.get_pointer().map(|p| p.current_location());

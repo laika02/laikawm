@@ -180,6 +180,7 @@ impl State {
         if let Some(nested) = self.backend.nested() {
             nested.redraw_queued = false;
         }
+        self.settle_animations();
         let ids: Vec<_> = self.screens.iter().map(|s| s.id).collect();
         let result = self.render_nested();
         match &result {
@@ -204,6 +205,9 @@ impl State {
                             nested.frame_timer_armed = false;
                         }
                         ids.iter().for_each(|id| state.send_frames(*id));
+                        if state.is_animating() {
+                            state.queue_redraw();
+                        }
                         TimeoutAction::Drop
                     });
                     nested.frame_timer_armed = armed.is_ok();
@@ -217,6 +221,9 @@ impl State {
         }
         self.serve_captures();
         self.popups.cleanup();
+        if matches!(result, Ok(true)) && self.is_animating() {
+            self.queue_redraw();
+        }
     }
 
     /// Draws all outputs. Returns false if nothing had changed on screen.
