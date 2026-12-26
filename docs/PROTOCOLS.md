@@ -28,6 +28,10 @@
 | wlr-gamma-control | Exercised with gammastep, without real gamma tables |
 | linux-drm-syncobj | Native backend only; untested |
 
+The native backend uses monotonic DRM flip timestamps for presentation
+feedback when they are available. The [profiler IPC](IPC.md#profiler) also
+reports how long late flip events took to reach the event loop.
+
 ## Smithay coverage at the pinned revision
 
 Available but unused: background-effect.

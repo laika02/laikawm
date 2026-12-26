@@ -48,6 +48,7 @@ use wm_core::OutputId;
 
 use crate::{
     outputs::{Identity, Screen},
+    profiler::NativeFrameTiming,
     render::OutputElement,
     state::State,
 };
@@ -647,10 +648,18 @@ impl State {
     }
 
     fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
-        if let Some(profiler) = &mut self.profiler {
-            profiler.record_attempt(&self.screens[index].output.name());
+        let mut timing = self.profiler.as_mut().map(|profiler| {
+            let draw_started = Duration::from(self.clock.now());
+            let name = self.screens[index].output.name();
+            profiler.record_attempt(&name);
             profiler.begin(self.backend.renderer());
-        }
+            NativeFrameTiming {
+                background_ready: profiler.take_background_ready(&name),
+                draw_started,
+                fence_wait: Duration::ZERO,
+                submitted: Duration::ZERO,
+            }
+        });
         let elements = self.output_elements(index, (0, 0).into(), true);
         if let Some(profiler) = &mut self.profiler {
             profiler.prepared();
@@ -678,7 +687,11 @@ impl State {
         if frame.needs_sync()
             && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
         {
+            let wait_started = timing.as_ref().map(|_| std::time::Instant::now());
             let _ = element.sync.wait();
+            if let (Some(timing), Some(started)) = (&mut timing, wait_started) {
+                timing.fence_wait = started.elapsed();
+            }
         }
         let (unchanged, states) = (frame.is_empty, frame.states);
         if unchanged {
@@ -718,6 +731,9 @@ impl State {
             return Ok(());
         };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
+        if let Some(timing) = &mut timing {
+            timing.submitted = self.clock.now().into();
+        }
         (monitor.flipping, monitor.flipping_locked) = (true, locked);
         if let Some(profiler) = &mut self.profiler {
             let millihertz = mode_of(monitor.mode).refresh.max(1000);
@@ -725,6 +741,9 @@ impl State {
             let name = monitor.name.clone();
             profiler.record_planes(&name, direct_scanout, hardware_cursor);
             profiler.end(self.backend.renderer(), &name, refresh);
+            if let Some(timing) = timing {
+                profiler.record_native_submission(&name, timing);
+            }
         }
         self.send_frames(id);
         Ok(())
@@ -733,6 +752,11 @@ impl State {
     /// The hardware now shows the frame queued last.
     fn page_flipped(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
         let now = self.clock.now();
+        let time = metadata.as_ref().and_then(|m| match m.time {
+            DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
+            _ => None,
+        });
+        let sequence = metadata.as_ref().map(|m| m.sequence);
         let Some(native) = self.backend.native() else {
             return;
         };
@@ -743,26 +767,26 @@ impl State {
         let locked = std::mem::take(&mut monitor.flipping_locked);
         match monitor.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
-                let time = metadata.as_ref().and_then(|m| match m.time {
-                    DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
-                    _ => None,
-                });
                 let flags = match time {
                     Some(_) => Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
                     None => Kind::Vsync,
                 };
                 let mode = mode_of(monitor.mode);
                 let refresh = Duration::from_secs_f64(1000.0 / mode.refresh.max(1000) as f64);
-                let sequence = metadata.map_or(0, |m| m.sequence as u64);
                 let time = time.map_or(now, Into::into);
-                feedback.presented(time, Refresh::fixed(refresh), sequence, flags);
+                feedback.presented(
+                    time,
+                    Refresh::fixed(refresh),
+                    u64::from(sequence.unwrap_or(0)),
+                    flags,
+                );
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
         }
         let name = monitor.name.clone();
         if let Some(profiler) = &mut self.profiler {
-            profiler.shown(&name);
+            profiler.shown(&name, time, now.into(), sequence);
         }
         if locked
             && let Some(id) = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id)

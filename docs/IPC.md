@@ -85,6 +85,16 @@ summaries may be null until samples are available. Counters accumulate while
 profiling is enabled. Native plane counters describe submitted frames. Nested
 sessions cannot measure KMS presentation or plane assignment.
 
+On native outputs, `late_frames` keeps the last 32 late frames. It reports
+draw-to-submit time, any blocking fence wait inside that interval, time from
+submission to the DRM flip, and time from the flip to event-loop dispatch.
+Intervals using the flip timestamp are null when DRM provides no monotonic
+timestamp. Submission-to-flip is also null if the flip occurred before
+the submission call returned. The background timing measures from the most
+recent background root commit handled for that output since the previous draw
+attempt. It does not identify the client buffer that was ultimately visible.
+GPU time may appear after a subsequent frame makes the query available.
+
 ## Several changes at once
 
 `layout.batch` takes up to 256 commands of the kinds `window.*`, `layout.*`,

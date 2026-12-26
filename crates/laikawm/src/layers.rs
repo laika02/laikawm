@@ -86,6 +86,12 @@ impl State {
 
     /// Handles a commit on a layer surface's root.
     pub fn layer_committed(&mut self, layer: &LayerSurface, output: &Output) {
+        if self.backend.is_native()
+            && layer.layer() == Layer::Background
+            && let Some(profiler) = &mut self.profiler
+        {
+            profiler.background_ready(&output.name(), self.clock.now().into());
+        }
         // Arrange first: the initial configure must carry the computed size.
         layer_map_for_output(output).arrange();
         let configured = with_states(layer.wl_surface(), |states| {

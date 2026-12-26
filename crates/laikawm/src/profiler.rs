@@ -41,6 +41,7 @@ const REFRESH: Duration = Duration::from_millis(500);
 /// Frames shown later than this many refreshes after they were begun have
 /// missed one. A frame begun just before a refresh rightly takes the next.
 const LATE: f64 = 1.5;
+const KEPT_LATE: usize = 32;
 
 /// Pairs of GPU timestamps, before and after something.
 type Span = (GLuint, GLuint);
@@ -145,6 +146,43 @@ struct Sample {
     late: bool,
 }
 
+/// Native timestamps on the same monotonic clock as DRM events.
+pub struct NativeFrameTiming {
+    pub background_ready: Option<Duration>,
+    pub draw_started: Duration,
+    pub fence_wait: Duration,
+    pub submitted: Duration,
+}
+
+struct LateFrame {
+    frame: u64,
+    timing: NativeFrameTiming,
+    flipped: Option<Duration>,
+    dispatched: Duration,
+    sequence: Option<u32>,
+    gpu: Option<f64>,
+}
+
+impl LateFrame {
+    fn report(&self) -> Value {
+        let ms = |t: Duration| t.as_secs_f64() * 1e3;
+        let timing = &self.timing;
+        json!({
+            "frame": self.frame,
+            "drm_sequence": self.sequence,
+            "background_ready_to_draw_ms": timing.background_ready
+                .map(|t| ms(timing.draw_started.saturating_sub(t))),
+            "draw_to_submit_ms": ms(timing.submitted.saturating_sub(timing.draw_started)),
+            "fence_wait_ms": ms(timing.fence_wait),
+            "draw_to_flip_ms": self.flipped.map(|t| ms(t.saturating_sub(timing.draw_started))),
+            "submit_to_flip_ms": self.flipped.and_then(|t| t.checked_sub(timing.submitted)).map(ms),
+            "flip_to_dispatch_ms": self.flipped.map(|t| ms(self.dispatched.saturating_sub(t))),
+            "submit_to_dispatch_ms": ms(self.dispatched.saturating_sub(timing.submitted)),
+            "gpu_ms": self.gpu,
+        })
+    }
+}
+
 /// Per-output lifetime counters, independent of the rolling 240-frame window.
 #[derive(Default, Clone, Copy)]
 pub struct OutputCounters {
@@ -177,6 +215,9 @@ struct Track {
     refresh: f64,
     /// Started, but not on the screen yet.
     flying: Option<Instant>,
+    flying_timing: Option<NativeFrameTiming>,
+    background_ready: Option<Duration>,
+    late_frames: VecDeque<LateFrame>,
     panel: Option<Panel>,
     counters: OutputCounters,
 }
@@ -301,6 +342,18 @@ impl Profiler {
         self.probe.0.borrow().supported.then(|| self.probe.clone())
     }
 
+    pub fn background_ready(&mut self, output: &str, at: Duration) {
+        self.tracks.entry(output.to_string()).or_default().background_ready = Some(at);
+    }
+
+    pub fn take_background_ready(&mut self, output: &str) -> Option<Duration> {
+        self.tracks.get_mut(output)?.background_ready.take()
+    }
+
+    pub fn record_native_submission(&mut self, output: &str, timing: NativeFrameTiming) {
+        self.tracks.entry(output.to_string()).or_default().flying_timing = Some(timing);
+    }
+
     pub fn begin(&mut self, renderer: &mut GlesRenderer) {
         (self.start, self.prepared) = (Some(Instant::now()), None);
         let mut gpu = self.probe.0.borrow_mut();
@@ -315,9 +368,12 @@ impl Profiler {
             results
         });
         for (output, frame, whole, blur) in results.unwrap_or_default() {
-            let track = self.tracks.get_mut(&output);
-            if let Some(s) = track.and_then(|t| t.samples.iter_mut().find(|s| s.frame == frame)) {
+            let Some(track) = self.tracks.get_mut(&output) else { continue };
+            if let Some(s) = track.samples.iter_mut().find(|s| s.frame == frame) {
                 (s.gpu, s.blur) = (Some(whole), blur);
+            }
+            if let Some(late) = track.late_frames.iter_mut().find(|s| s.frame == frame) {
+                late.gpu = Some(whole);
             }
         }
     }
@@ -368,19 +424,39 @@ impl Profiler {
         }
     }
 
-    pub fn shown(&mut self, output: &str) {
+    pub fn shown(
+        &mut self,
+        output: &str,
+        flipped: Option<Duration>,
+        dispatched: Duration,
+        sequence: Option<u32>,
+    ) {
         let Some(track) = self.tracks.get_mut(output) else {
             return;
         };
         let Some(start) = track.flying.take() else {
             return;
         };
+        let timing = track.flying_timing.take();
         let late = start.elapsed().as_secs_f64() * 1e3 > LATE * track.refresh;
         if late {
             track.counters.late_total += 1;
         }
         if let Some(sample) = track.samples.back_mut() {
             sample.late = late;
+        }
+        if late && let Some(timing) = timing {
+            if track.late_frames.len() == KEPT_LATE {
+                track.late_frames.pop_front();
+            }
+            track.late_frames.push_back(LateFrame {
+                frame: track.count,
+                timing,
+                flipped,
+                dispatched,
+                sequence,
+                gpu: track.samples.back().and_then(|sample| sample.gpu),
+            });
         }
     }
 
@@ -424,6 +500,7 @@ impl Profiler {
                 "prepare_ms": numbers(summary(track.samples.iter().map(|s| s.prepare))),
                 "gpu_ms": numbers(track.gpu()),
                 "blur_gpu_ms": numbers(track.blur()),
+                "late_frames": track.late_frames.iter().map(LateFrame::report).collect::<Vec<_>>(),
                 "counters": {
                     "redraw_requests": c.redraw_requests,
                     "attempts": c.attempts,
@@ -631,6 +708,38 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_native_frame_keeps_hardware_and_dispatch_timing_separate() {
+        let mut profiler = Profiler::default();
+        let at = Duration::from_millis;
+        profiler.background_ready("eDP-1", at(500));
+        let background_ready = profiler.take_background_ready("eDP-1");
+        assert!(profiler.take_background_ready("eDP-1").is_none());
+        profiler.record_native_submission(
+            "eDP-1",
+            NativeFrameTiming {
+                background_ready,
+                draw_started: at(503),
+                fence_wait: at(2),
+                submitted: at(508),
+            },
+        );
+        let track = profiler.tracks.get_mut("eDP-1").unwrap();
+        track.refresh = 16.67;
+        track.flying = Some(Instant::now() - at(40));
+        profiler.shown("eDP-1", Some(at(519)), at(543), Some(120));
+
+        let report = profiler.report();
+        let output = &report["outputs"][0];
+        assert_eq!(output["counters"]["late_total"], 1);
+        let late = &output["late_frames"][0];
+        assert_eq!(late["background_ready_to_draw_ms"], 3.0);
+        assert_eq!(late["fence_wait_ms"], 2.0);
+        assert_eq!(late["draw_to_flip_ms"], 16.0);
+        assert_eq!(late["submit_to_flip_ms"], 11.0);
+        assert_eq!(late["flip_to_dispatch_ms"], 24.0);
+    }
 
     #[test]
     fn numbers_and_panel() {
