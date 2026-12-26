@@ -50,6 +50,14 @@ pub struct Capture {
     waiting: Option<Frame>,
     /// The first frame is due at once, changed or not.
     fresh: bool,
+    canvas: Option<Canvas>,
+}
+
+/// The last picture drawn for a client that wants it in shared memory, so that
+/// only what has changed since must be drawn again.
+struct Canvas {
+    texture: GlesTexture,
+    tracker: OutputDamageTracker,
 }
 
 impl Capture {
@@ -127,7 +135,14 @@ impl ImageCopyCaptureHandler for State {
         // Dropping the session tells the client that the source is gone.
         let Some(size) = size else { return };
         let changes = size.tracker();
-        self.captures.push(Capture { session, changes, size, waiting: None, fresh: true });
+        self.captures.push(Capture {
+            session,
+            changes,
+            size,
+            waiting: None,
+            fresh: true,
+            canvas: None,
+        });
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
@@ -216,6 +231,7 @@ impl State {
                 if let Some(frame) = capture.waiting.take() {
                     frame.fail(CaptureFailureReason::Unknown);
                 }
+                capture.canvas = None;
                 return true;
             }
             let source = self.find_source(&capture.session.source());
@@ -230,6 +246,7 @@ impl State {
                 capture.size = size;
                 capture.changes = size.tracker();
                 capture.fresh = true;
+                capture.canvas = None;
                 capture.session.update_constraints(self.constraints(size.pixels));
             }
             self.serve_capture(capture, source);
@@ -256,7 +273,17 @@ impl State {
         capture.fresh = false;
         let buffer = frame.buffer();
         let result = if is_shm(&buffer) {
-            copy_to_shm(self.backend.renderer(), &buffer, capture.size, &elements, background)
+            let (renderer, size) = (self.backend.renderer(), capture.size);
+            // Taken, so that none is left after an error.
+            let canvas = match capture.canvas.take() {
+                Some(canvas) => Ok(canvas),
+                None => Canvas::new(renderer, size),
+            };
+            canvas.and_then(|mut canvas| {
+                canvas.copy(renderer, &buffer, size, &elements, background)?;
+                capture.canvas = Some(canvas);
+                Ok(())
+            })
         } else {
             match get_dmabuf(&buffer) {
                 Ok(dmabuf) => {
@@ -277,10 +304,13 @@ impl State {
     }
 }
 
+/// Draws all of it, or with an `age` of 1 what changed since `tracker` last
+/// drew into `target`.
 fn draw<T>(
     renderer: &mut GlesRenderer,
     target: &mut T,
-    size: Extent,
+    tracker: &mut OutputDamageTracker,
+    age: usize,
     elements: &[OutputElement],
     background: Color32F,
 ) -> Result<()>
@@ -288,9 +318,8 @@ where
     GlesRenderer: Bind<T>,
 {
     let mut framebuffer = renderer.bind(target).map_err(|e| anyhow!("bind: {e}"))?;
-    let mut tracker = size.tracker();
     let result = tracker
-        .render_output(renderer, &mut framebuffer, 0, elements, background)
+        .render_output(renderer, &mut framebuffer, age, elements, background)
         .map_err(|e| anyhow!("draw: {e}"))?;
     result.sync.wait().map_err(|_| anyhow!("interrupted"))
 }
@@ -302,21 +331,41 @@ fn draw_into(
     elements: &[OutputElement],
     background: Color32F,
 ) -> Result<()> {
-    draw(renderer, target, size, elements, background)
+    draw(renderer, target, &mut size.tracker(), 0, elements, background)
+}
+
+impl Canvas {
+    fn new(renderer: &mut GlesRenderer, size: Extent) -> Result<Self> {
+        let extent: Size<i32, Buffer> = (size.pixels.w, size.pixels.h).into();
+        let texture = renderer
+            .create_buffer(Fourcc::Abgr8888, extent)
+            .map_err(|e| anyhow!("texture: {e}"))?;
+        Ok(Self { texture, tracker: size.tracker() })
+    }
+
+    /// Brings the picture up to date and hands it to the client.
+    fn copy(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        buffer: &WlBuffer,
+        size: Extent,
+        elements: &[OutputElement],
+        background: Color32F,
+    ) -> Result<()> {
+        // A new tracker draws everything, whatever the age.
+        draw(renderer, &mut self.texture, &mut self.tracker, 1, elements, background)?;
+        copy_to_shm(renderer, &mut self.texture, buffer, size)
+    }
 }
 
 fn copy_to_shm(
     renderer: &mut GlesRenderer,
+    texture: &mut GlesTexture,
     buffer: &WlBuffer,
     size: Extent,
-    elements: &[OutputElement],
-    background: Color32F,
 ) -> Result<()> {
     let extent: Size<i32, Buffer> = (size.pixels.w, size.pixels.h).into();
-    let mut texture: GlesTexture =
-        renderer.create_buffer(Fourcc::Abgr8888, extent).map_err(|e| anyhow!("texture: {e}"))?;
-    draw(renderer, &mut texture, size, elements, background)?;
-    let framebuffer = renderer.bind(&mut texture).map_err(|e| anyhow!("bind: {e}"))?;
+    let framebuffer = renderer.bind(texture).map_err(|e| anyhow!("bind: {e}"))?;
     let region = Rectangle::from_size(extent);
     // Same layout for Argb8888 and Xrgb8888.
     let mapping = renderer
