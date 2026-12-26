@@ -86,6 +86,7 @@ laikactl subscribe          # one JSON event per line
 [Configuration](docs/CONFIGURATION.md) · [Session](docs/SESSION.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [IPC](docs/IPC.md) ·
 [Protocols](docs/PROTOCOLS.md) · [Testing](docs/TESTING.md) ·
+[Performance optimization](docs/PERFORMANCE.md) ·
 [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) ·
 [Specification](PROJECT.md)
 
