@@ -162,6 +162,23 @@ def keyboard(t, a_id):
     wait("tiled", lambda: t.window(a_id)["kind"] == "tiled")
     step("two held resize keys work together")
 
+    # The green of the focused window's border, at its left edge.
+    def bordered():
+        r = t.window(a_id)["rect"]
+        return t.screenshot("edge")(r["x"] + 1, r["y"] + r["h"] // 2) == (0, 255, 0)
+
+    t.configure(CONFIG + 'window-rule { match app-id="^Alacritty$"; floating-border 0; }')
+    time.sleep(0.5)
+    assert bordered(), "tiled"
+    t.ctl("float")
+    wait("no border", lambda: not bordered())
+    client = lambda: t.window(a_id)["client_size"]
+    wait("all for the client", lambda: client() == dict(zip("wh", size())) or client() == size())
+    t.ctl("float")
+    wait("the border again", bordered)
+    t.settled(2, border=4)
+    step("a window can have no border only while it floats")
+
     t.configure(CONFIG.replace("keyboard {", 'keyboard { layout "de";') + "focus { follows-mouse #true; }")
     t.user.move(*center(t.window(b_id)))
     t.user.move(*center(t.window(a_id)))

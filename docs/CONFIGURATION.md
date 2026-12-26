@@ -270,10 +270,11 @@ must both fit. Patterns are regular expressions and match anywhere unless
 anchored. If several rules apply, later ones win setting by setting.
 
 Settings: `floating`, `size` (content, floating windows only), `workspace`,
-`maximized`, `fullscreen`, `sticky`, `border` (width), `opacity` (0-1), `dim`
+`maximized`, `fullscreen`, `sticky`, `border` (width),
+`floating-border` (the same, only while it floats), `opacity` (0-1), `dim`
 (`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it),
 `swallow` (see below). Rules apply when a window opens; later
-title changes have no effect. Changed `border`, `opacity`, `dim` and `blur` rules also
+title changes have no effect. Changed `border`, `floating-border`, `opacity`, `dim` and `blur` rules also
 reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.
 
 ### Swallowing

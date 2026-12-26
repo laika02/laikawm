@@ -161,6 +161,8 @@ pub struct Look {
     pub blur: bool,
     /// Instead of the usual border width.
     pub border: Option<i32>,
+    /// Instead of that while it floats.
+    pub floating_border: Option<i32>,
 }
 
 impl Look {
@@ -170,11 +172,17 @@ impl Look {
             dim: rules.dim.unwrap_or(true),
             blur: rules.blur.unwrap_or(true),
             border: rules.border,
+            floating_border: rules.floating_border,
         }
     }
 
     fn border_for(&self, kind: WindowKind, usual: i32) -> i32 {
-        if kind == WindowKind::Fullscreen { 0 } else { self.border.unwrap_or(usual) }
+        let border = self.border.unwrap_or(usual);
+        match kind {
+            WindowKind::Fullscreen => 0,
+            WindowKind::Floating => self.floating_border.unwrap_or(border),
+            WindowKind::Tiled | WindowKind::Maximized => border,
+        }
     }
 }
 
@@ -743,7 +751,8 @@ impl State {
         window.on_commit();
         let rules = window.toplevel().map(|t| self.rules_for(t)).unwrap_or_default();
         let zoom = zoom.or(zoom_of(&rules));
-        let border = 2 * rules.border.unwrap_or(self.settings.current.border_width);
+        let usual = self.settings.current.border_width;
+        let border = 2 * Look::new(&rules).border_for(WindowKind::Floating, usual);
         let dialog =
             window.toplevel().filter(|t| rules.floating.unwrap_or_else(|| wants_floating(t)));
         let id = if let Some(toplevel) = dialog {

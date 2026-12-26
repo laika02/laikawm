@@ -61,6 +61,7 @@ fn hardware_settings() {
             binds { XF86AudioMute when-locked=#true { power-outputs "off"; }; }
             environment { A "b c"; }
             window-rule { match app-id="x"; opacity 0.5; border 0; sticky #true; }
+            window-rule { match app-id="x"; floating-border 3; }
             "#,
         )
         .unwrap();
@@ -82,6 +83,7 @@ fn hardware_settings() {
     assert_eq!(config.environment, [("A".to_string(), "b c".to_string())]);
     let rules = config.rules_for("x", "");
     assert_eq!((rules.opacity, rules.border, rules.sticky), (Some(0.5), Some(0), Some(true)));
+    assert_eq!(rules.floating_border, Some(3));
 }
 
 #[test]

@@ -125,6 +125,8 @@ pub struct RuleEffect {
     pub fullscreen: Option<bool>,
     pub sticky: Option<bool>,
     pub border: Option<i32>,
+    /// Instead of `border` while it floats.
+    pub floating_border: Option<i32>,
     pub opacity: Option<f64>,
     /// Whether to dim it while it has no focus.
     pub dim: Option<bool>,
@@ -255,6 +257,7 @@ impl Config {
                 out.fullscreen = e.fullscreen.or(out.fullscreen);
                 out.sticky = e.sticky.or(out.sticky);
                 out.border = e.border.or(out.border);
+                out.floating_border = e.floating_border.or(out.floating_border);
                 out.opacity = e.opacity.or(out.opacity);
                 out.dim = e.dim.or(out.dim);
                 out.blur = e.blur.or(out.blur);
