@@ -52,6 +52,16 @@ pub struct Cursors {
     fallback: OnceCell<Image>,
 }
 
+/// The only format that displays take for a pointer of its own plane. With any
+/// other, it would be drawn into the picture, again for each movement.
+const FORMAT: Fourcc = Fourcc::Argb8888;
+
+/// From red, green, blue, alpha to the order in memory of `FORMAT`.
+fn reordered(mut pixels: Vec<u8>) -> Vec<u8> {
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+    pixels
+}
+
 fn from_theme(theme: &CursorTheme, icon: CursorIcon, pixels: u32) -> Option<Image> {
     let names = std::iter::once(icon.name()).chain(icon.alt_names().iter().copied());
     let path = names.into_iter().find_map(|name| theme.load_icon(name))?;
@@ -59,9 +69,8 @@ fn from_theme(theme: &CursorTheme, icon: CursorIcon, pixels: u32) -> Option<Imag
     // Animated cursors stand still at their first image.
     let image = images.iter().min_by_key(|i| i.size.abs_diff(pixels))?;
     let size = (image.width as i32, image.height as i32);
-    let bytes = &image.pixels_rgba;
-    let buffer =
-        MemoryRenderBuffer::from_slice(bytes, Fourcc::Abgr8888, size, 1, Transform::Normal, None);
+    let bytes = reordered(image.pixels_rgba.clone());
+    let buffer = MemoryRenderBuffer::from_slice(&bytes, FORMAT, size, 1, Transform::Normal, None);
     let hotspot = (image.xhot as i32, image.yhot as i32).into();
     Some(Image { buffer, size: size.into(), hotspot, nominal: image.size })
 }
@@ -79,9 +88,8 @@ fn drawn() -> Image {
             pixels.extend([value.min(alpha), value.min(alpha), value.min(alpha), alpha]);
         }
     }
-    let format = Fourcc::Abgr8888;
     let buffer =
-        MemoryRenderBuffer::from_slice(&pixels, format, (N, N), 1, Transform::Normal, None);
+        MemoryRenderBuffer::from_slice(&pixels, FORMAT, (N, N), 1, Transform::Normal, None);
     Image { buffer, size: (N, N).into(), hotspot: (0, 0).into(), nominal: N as u32 }
 }
 
@@ -199,6 +207,13 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixels_are_in_the_order_of_the_format() {
+        // As a little-endian number, Argb8888 has alpha on top and blue below.
+        let pixel = reordered(vec![0x11, 0x22, 0x33, 0xff, 1, 2, 3, 4]);
+        assert_eq!(pixel, [0xff11_2233_u32.to_le_bytes(), 0x0401_0203_u32.to_le_bytes()].concat());
+    }
 
     #[test]
     fn cursors_keep_their_size_at_any_scale() {

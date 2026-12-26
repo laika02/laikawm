@@ -122,11 +122,22 @@ impl State {
         } else {
             Vec::new()
         };
+        let native = self.backend.is_native();
         let finish = |elements: Vec<Element>, offset: Point<i32, Physical>| {
             let screen = Rectangle::from_size(pixels);
+            // Displays cut off the pointer themselves. If we did, it would no
+            // longer fit its plane, and be drawn with everything else.
+            let area = |e: &Element| {
+                let place = e.geometry(scale);
+                let whole = native && e.kind() == Kind::Cursor && place.overlaps(screen);
+                if whole { place } else { screen }
+            };
             elements
                 .into_iter()
-                .filter_map(|e| CropRenderElement::from_element(e, scale, screen))
+                .filter_map(|e| {
+                    let area = area(&e);
+                    CropRenderElement::from_element(e, scale, area)
+                })
                 .map(|e| RelocateRenderElement::from_element(e, offset, Relocate::Relative))
                 .collect::<Vec<_>>()
         };

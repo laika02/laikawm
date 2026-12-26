@@ -32,6 +32,8 @@
 - Sticky windows stay above the workspaces that slide past, not below them.
 - Floating windows that insist on a size of their own, such as fixed proportions,
   no longer jump while the mouse resizes them.
+- Displays show the pointer by themselves, so that moving it no longer draws the
+  screen again.
 - The pointer is no longer cut off and magnified on scaled displays.
 - Resizing with keys follows them closely, and two held at once resize
   diagonally.
