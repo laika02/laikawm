@@ -205,6 +205,8 @@ impl State {
                 window: clip,
                 radius,
                 alpha,
+                // Whatever the wallpaper is like, the blur shader fills it.
+                solid: true,
             }))
         };
         let now = std::time::Instant::now();

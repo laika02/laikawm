@@ -313,6 +313,17 @@ pub struct Picture {
     pub window: Rectangle<i32, Physical>,
     pub radius: f32,
     pub alpha: f32,
+    /// Whether the texture has no transparent pixels.
+    pub solid: bool,
+}
+
+/// The part of a rounded rectangle that surely hides what is below. Keeps away
+/// from the edges, where coverage may come out as a little less than one, and
+/// leaves no thin strips around it, in which textures are sampled less exactly.
+fn body(size: Size<i32, Physical>, radius: f32) -> Option<Rectangle<i32, Physical>> {
+    let r = (radius.ceil() as i32).max(16);
+    let inner = Size::from(((size.w - 2 * r).max(0), (size.h - 2 * r).max(0)));
+    (!inner.is_empty()).then(|| Rectangle::new((r, r).into(), inner))
 }
 
 impl Element for Picture {
@@ -330,6 +341,18 @@ impl Element for Picture {
     }
     fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.dst
+    }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        if !self.solid || self.alpha < 1.0 {
+            return OpaqueRegions::default();
+        }
+        let at = self.window.loc - self.dst.loc;
+        let whole = Rectangle::from_size(self.dst.size);
+        let body = body(self.window.size, self.radius);
+        body.and_then(|r| Rectangle::new(r.loc + at, r.size).intersection(whole))
+            .filter(|r| !r.is_empty())
+            .into_iter()
+            .collect()
     }
     fn alpha(&self) -> f32 {
         self.alpha
@@ -442,5 +465,35 @@ impl RenderElement<GlesRenderer> for Styled {
     // Never handed to the display directly: it would skip the shader.
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same formula as `ROUNDED`, at the middle of a pixel.
+    fn distance(x: i32, y: i32, size: Size<i32, Physical>, radius: f32) -> f32 {
+        let q = |at: i32, size: i32| {
+            let half = size as f32 * 0.5;
+            (at as f32 + 0.5 - half).abs() - half + radius
+        };
+        let (x, y) = (q(x, size.w), q(y, size.h));
+        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - radius
+    }
+
+    #[test]
+    fn body_hides_everything_below() {
+        assert_eq!(body((200, 32).into(), 4.0), None);
+        for (w, h) in [(140, 130), (131, 47), (33, 60)] {
+            let size = Size::from((w, h));
+            for radius in [0.0, 4.5, 16.0, 23.4, 80.0] {
+                let Some(body) = body(size, radius) else { continue };
+                for (x, y) in (0..w).flat_map(|x| (0..h).map(move |y| (x, y))) {
+                    let inside = 0.5 - distance(x, y, size, radius);
+                    assert!(!body.contains((x, y)) || inside > 2.0, "{size:?} {radius} {x} {y}");
+                }
+            }
+        }
     }
 }

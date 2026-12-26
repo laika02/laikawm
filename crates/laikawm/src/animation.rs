@@ -193,6 +193,7 @@ impl Piece {
             window,
             radius,
             alpha,
+            solid: false,
         }
     }
 }
