@@ -191,3 +191,49 @@ class Recorder(Client):
         self.ask()
         assert self.wait()
         return bytes(self.memory)
+
+
+class Aspect(Client):
+    """A window that is always two thirds as high as it is wide, whatever it
+    is asked for. It answers when told to, and then only the last request."""
+
+    def __init__(self, path):
+        super().__init__(path, ("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1))
+        self.size, self.asked, self.serial = (0, 0), None, None
+        self.surface = self.new()
+        self.send(self.bound["wl_compositor"], 0, struct.pack("I", self.surface))
+        self.xdg = self.new(self.on_xdg)
+        self.send(self.bound["xdg_wm_base"], 2, struct.pack("II", self.xdg, self.surface))
+        self.toplevel = self.new(self.on_toplevel)
+        self.send(self.xdg, 1, struct.pack("I", self.toplevel))
+        self.send(self.surface, 6)
+        self.until(lambda: self.serial)
+        self.answer()
+
+    def on_xdg(self, event, body):
+        self.serial = body
+
+    def on_toplevel(self, event, body):
+        if event == 0:
+            self.asked = struct.unpack_from("ii", body)
+
+    def on_xdg_wm_base(self, event, body):
+        self.send(self.bound["xdg_wm_base"], 3, body)
+
+    def answer(self):
+        """Commits a new size if there was a request. Returns whether."""
+        self.sync()
+        if not self.serial:
+            return False
+        w = self.asked[0] or 600
+        self.size = (w, w * 2 // 3)
+        self.send(self.xdg, 4, self.serial)
+        self.serial = None
+        buffer, memory = self.shm_buffer(*self.size, 1)
+        memory.close()
+        self.handlers[buffer] = lambda *_: self.send(buffer, 0)  # released
+        self.send(self.surface, 1, struct.pack("Iii", buffer, 0, 0))
+        self.send(self.surface, 9, struct.pack("iiii", 0, 0, *self.size))
+        self.send(self.surface, 6)
+        self.sync()
+        return True

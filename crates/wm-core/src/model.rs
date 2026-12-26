@@ -987,13 +987,7 @@ impl Model {
         if (rect.w, rect.h) == (w, h) {
             return false;
         }
-        if anchor.contains(&Direction::Right) {
-            rect.x += rect.w - w;
-        }
-        if anchor.contains(&Direction::Down) {
-            rect.y += rect.h - h;
-        }
-        (rect.w, rect.h) = (w, h);
+        *rect = rect.resized(w, h, anchor);
         self.revision += 1;
         true
     }

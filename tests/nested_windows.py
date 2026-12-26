@@ -6,9 +6,11 @@
 Like nested_smoke.py, but also needs PyGObject with GTK 3 and wl-clipboard.
 """
 
+import json
 import subprocess
 import time
 
+from clients import Aspect
 from harness import BTN_LEFT, BTN_RIGHT, FOCUSED, UNFOCUSED, Gtk, center, main, rect_of, step, wait
 
 
@@ -124,6 +126,95 @@ def floating(t, a_id):
     step("floating geometry is remembered across tiling")
     t.user.press("alt", "q")
     t.settled(1)
+
+
+def aspect(t):
+    """Resizing a window that insists on its proportions."""
+    known = {w["id"] for w in t.windows()}
+    client = Aspect(t.runtime / t.inner_env["WAYLAND_DISPLAY"])
+    own = wait("its window", lambda: next(w["id"] for w in t.windows() if w["id"] not in known))
+    t.ctl("focus-window", own)
+    now = lambda: rect_of(t.window(own))
+
+    def quiet():
+        while client.answer():
+            pass
+        return now()
+
+    def move(x, y):
+        params = {"window_id": own, "x": x, "y": y}
+        t.ctl("raw", "window.move_floating", json.dumps(params))
+
+    def widen():
+        """Large, and with all of its corners on the screen."""
+        t.ctl("resize", "right", 800 - now()[2])
+        quiet()
+        move(200, 100)
+        return quiet()
+
+    t.ctl("float")
+    quiet()
+    x, y, w, h = widen()
+    border = w - client.size[0]
+    fits = lambda r: r[2:] == tuple(side + border for side in client.size)
+    assert fits((x, y, w, h)) and w > 700, (x, y, w, h)
+
+    def pull(corner, way, end):
+        """Drags a corner by 300 pixels in 60 steps, and samples the window.
+        Every other step the client answers only after another one."""
+        px, py = corner
+        t.user.move(px, py)
+        t.user.hold("alt")
+        t.user.button(BTN_RIGHT, 1)
+        seen = [now()]
+        for i in range(1, 61):
+            # Not along the diagonal: now too wide for the client, now too high.
+            t.user.move(px + way * 5 * i, py + way * (5 * i if i < 30 else 150 + i - 30))
+            seen.append(now())
+            if i % 2:
+                client.answer()
+                seen.append(now())
+        end()
+        t.user.button(BTN_RIGHT, 0)
+        t.user.release("alt")
+        return seen
+
+    def steady(seen):
+        for side in (2, 3):
+            sizes = [r[side] for r in seen]
+            back = [b - a for a, b in zip(sizes, sizes[1:]) if b > a]
+            assert not back, f"{len(back)} reversals, up to {max(back)}: {sizes}"
+        assert seen[-1][2] < seen[0][2] - 250, "it does get smaller"
+
+    seen = pull((x + w - 20, y + h - 20), -1, lambda: None)
+    steady(seen)
+    assert {r[:2] for r in seen} == {(x, y)}, "the top left corner stays"
+    # The answer to the last request comes after the button was released.
+    last = now()
+    assert client.answer(), "the last request was still open"
+    assert fits(now()) and now()[2] < last[2] and quiet()[:2] == (x, y), (last, now())
+    assert client.size[0] + border == w - 300, (client.size, w)
+    settled = now()
+    move(x + 5, y)
+    assert quiet() == (x + 5, *settled[1:]), "the size is final"
+    step("a window that keeps its proportions is resized steadily")
+
+    x, y, w, h = widen()
+    seen = pull((x + 20, y + 20), 1, lambda: None)
+    steady(seen)
+    corner = lambda r: (r[0] + r[2], r[1] + r[3])
+    assert {corner(r) for r in seen} == {(x + w, y + h)}, "the bottom right corner stays"
+    assert corner(quiet()) == (x + w, y + h) and fits(now())
+    step("from the top left too, with the opposite corner in place")
+
+    before = widen()
+    x, y, w, h = before
+    seen = pull((x + 20, y + 20), 1, lambda: t.user.press("esc"))
+    steady(seen)
+    assert quiet() == before, (before, now())
+    step("Escape gives it back its size and place")
+    client.sock.close()
+    wait("closed", lambda: {w["id"] for w in t.windows()} == known)
 
 
 def gtk(t, b_id):
@@ -262,6 +353,7 @@ def scenario(t):
     a_id, b_id = tiles(t)
     floating(t, a_id)
     t.user.press("alt", "1")
+    aspect(t)
     gtk(t, b_id)
 
 

@@ -56,6 +56,13 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    /// With another size. The edges in `anchor` stay, else the left and top.
+    pub fn resized(self, w: i32, h: i32, anchor: &[Direction]) -> Self {
+        let dx = if anchor.contains(&Direction::Right) { self.w - w } else { 0 };
+        let dy = if anchor.contains(&Direction::Down) { self.h - h } else { 0 };
+        Self { x: self.x + dx, y: self.y + dy, w, h }
+    }
+
     /// Shrinks every side by `by`, never going below 1x1.
     pub fn inset(self, by: i32) -> Self {
         Self {

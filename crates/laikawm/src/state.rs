@@ -118,6 +118,15 @@ use crate::{
 /// Space between tabs, and between them and the window.
 const TAB_GAP: i32 = 2;
 
+/// The size a floating client really has, where that may differ from what the
+/// model has and the client is asked for. Its window is shown with this one.
+pub struct OwnSize {
+    /// Border included.
+    pub size: (i32, i32),
+    /// The rectangle in the model.
+    pub asked: Rect,
+}
+
 pub struct MappedWindow {
     pub window: Window,
     /// Outer rectangle including the border. Kept while hidden.
@@ -134,6 +143,8 @@ pub struct MappedWindow {
     pub tab_buffers: Vec<SolidColorBuffer>,
     /// Edges that stay put if a floating client picks its own size.
     pub anchor: Vec<Direction>,
+    /// While the pointer resizes it, and until the client has answered.
+    pub own_size: Option<OwnSize>,
     pub visible: bool,
     /// Persistent buffers, so damage tracking recognises unchanged borders.
     pub border: [SolidColorBuffer; 4],
@@ -210,6 +221,12 @@ impl MappedWindow {
     /// Where the window's visible geometry starts, inside the border.
     pub fn content(&self) -> Rect {
         content_in(self.rect, self.border_width, self.tab_bar)
+    }
+
+    /// The same for the size that the client is asked for.
+    fn asked_content(&self) -> Rect {
+        let rect = self.own_size.as_ref().map_or(self.rect, |own| own.asked);
+        content_in(rect, self.border_width, self.tab_bar)
     }
 
     /// Where each tab is in the strip on top.
@@ -590,7 +607,18 @@ impl State {
 
     /// Makes surfaces, focus and the screen match the model.
     pub fn sync(&mut self) {
-        let placements = self.model.placements();
+        let mut placements = self.model.placements();
+        for place in &mut placements {
+            let resizing = self.is_resizing(place.window_id);
+            let Some(mapped) = self.windows.get_mut(&place.window_id) else { continue };
+            let floats = place.kind == WindowKind::Floating;
+            let asked = place.rect;
+            mapped.own_size.take_if(|o| !floats || !resizing && o.size == (asked.w, asked.h));
+            if let Some(own) = &mut mapped.own_size {
+                own.asked = asked;
+                place.rect = asked.resized(own.size.0, own.size.1, &mapped.anchor);
+            }
+        }
         self.plan_animations(&placements);
         self.stack = placements.iter().map(|p| p.window_id).collect();
         self.events_dirty = true;
@@ -607,7 +635,7 @@ impl State {
             mapped.visible = placements.iter().any(|p| p.window_id == *id);
             mapped.window.set_activated(focused == Some(*id));
             if let Some(toplevel) = mapped.window.toplevel() {
-                let c = mapped.content();
+                let c = mapped.asked_content();
                 set_pending(toplevel, Some((c.w, c.h)), mapped.kind);
                 toplevel.send_pending_configure();
             }
@@ -794,6 +822,7 @@ impl State {
             tab_bar: 0,
             tab_buffers: Vec::new(),
             anchor: Vec::new(),
+            own_size: None,
             visible: false,
             border: Default::default(),
             ring: Frame::default(),
@@ -845,9 +874,11 @@ impl State {
     }
 
     /// A floating client may refuse the size it was given, or change size on
-    /// its own. Once it has seen our latest request, its answer is final.
-    fn adopt_client_size(&mut self, id: WindowId) {
-        let mapped = &self.windows[&id];
+    /// its own. Once it has seen our latest request, its answer is final. Not
+    /// while the pointer resizes it: then that alone decides what to ask for.
+    pub fn adopt_client_size(&mut self, id: WindowId) {
+        let resizing = self.is_resizing(id);
+        let Some(mapped) = self.windows.get_mut(&id) else { return };
         if mapped.kind != WindowKind::Floating {
             return;
         }
@@ -856,13 +887,18 @@ impl State {
         };
         let acked = toplevel.with_committed_state(|s| s.and_then(|s| s.size));
         let actual = mapped.window.geometry().size;
-        let asked = mapped.content();
-        if acked != Some((asked.w, asked.h).into()) || actual == (asked.w, asked.h).into() {
-            return;
-        }
+        let asked = mapped.asked_content();
         let border = 2 * mapped.border_width;
         let (w, h) = (actual.w + border, actual.h + border);
-        if self.model.float_resized(id, w, h, &mapped.anchor) {
+        let changed = if !resizing && acked == Some((asked.w, asked.h).into()) {
+            let had_own = mapped.own_size.take().is_some();
+            self.model.float_resized(id, w, h, &mapped.anchor) || had_own
+        } else if let Some(own) = &mut mapped.own_size {
+            std::mem::replace(&mut own.size, (w, h)) != (w, h)
+        } else {
+            false
+        };
+        if changed {
             // The client has this size already.
             self.snap = true;
             self.sync();

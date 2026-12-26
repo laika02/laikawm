@@ -27,6 +27,8 @@
   they were started from.
 - Window contents keep still while a window changes size, rather than being
   stretched.
+- Floating windows that insist on a size of their own, such as fixed proportions,
+  no longer jump while the mouse resizes them.
 - The pointer is no longer cut off and magnified on scaled displays.
 - Resizing with keys follows them closely, and two held at once resize
   diagonally.

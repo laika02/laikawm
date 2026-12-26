@@ -10,7 +10,7 @@ use smithay::{
 };
 use wm_core::{Command, Direction, DropTarget, Rect, WindowId, WindowKind};
 
-use crate::state::State;
+use crate::state::{OwnSize, State};
 
 /// Movement below this many logical pixels is a click, not a drag.
 const THRESHOLD: f64 = 8.0;
@@ -73,8 +73,23 @@ impl State {
         self.start(window, button, client_initiated, kind, CursorIcon::Grabbing);
     }
 
+    /// Whether the pointer is resizing this window.
+    pub fn is_resizing(&self, window: WindowId) -> bool {
+        let drag = self.drag.as_ref().filter(|d| d.window == window);
+        drag.is_some_and(|d| matches!(d.kind, Kind::Resize { .. }))
+    }
+
     /// Resizes from the corner nearest the pointer, or from `edges`.
     pub fn start_resize(&mut self, window: WindowId, button: u32, edges: Option<Vec<Direction>>) {
+        // The client may not have answered the last time yet: go on from what
+        // is on the screen.
+        if let Some(mapped) = self.windows.get_mut(&window)
+            && let Some(OwnSize { size: (w, h), .. }) = mapped.own_size.take()
+        {
+            self.model.float_resized(window, w, h, &mapped.anchor);
+            self.snap = true;
+            self.sync();
+        }
         let Some(place) = self.model.placement(window) else {
             return;
         };
@@ -104,6 +119,9 @@ impl State {
         }
         if let Some(mapped) = self.windows.get_mut(&window) {
             mapped.anchor = edges.iter().map(|(e, _)| e.opposite()).collect();
+            let (size, asked) = ((place.rect.w, place.rect.h), place.rect);
+            let floats = place.kind == WindowKind::Floating;
+            mapped.own_size = floats.then_some(OwnSize { size, asked });
         }
         self.start(window, button, client_initiated, Kind::Resize { edges }, CursorIcon::Move);
     }
@@ -197,18 +215,20 @@ impl State {
                 tracing::debug!("drop: {e}");
             }
         }
+        self.adopt_client_size(drag.window);
         self.drag_ended();
     }
 
     /// Abandons the drag and puts everything back where it started.
     pub fn cancel_drag(&mut self) {
-        let Some(start) = self.drag.as_ref().map(|d| d.start) else {
+        let Some((window, start)) = self.drag.as_ref().map(|d| (d.window, d.start)) else {
             return;
         };
         if !matches!(self.drag, Some(Drag { kind: Kind::Tile { .. }, .. })) {
             self.update_drag(start);
         }
         self.drag = None;
+        self.adopt_client_size(window);
         self.drag_ended();
     }
 
