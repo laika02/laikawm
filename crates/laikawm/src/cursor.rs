@@ -15,7 +15,7 @@ use smithay::{
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
-    utils::{IsAlive, Logical, Physical, Point, Scale, Size, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::compositor::with_states,
 };
 use xcursor::{CursorTheme, parser::parse_xcursor};
@@ -163,12 +163,14 @@ impl State {
             let image = self.cursors.get(icon, scale.x);
             let (shown, hotspot) = image.fit(size, scale.x);
             let at = at.to_i32_round() - hotspot;
+            // Without this only a corner of `shown` size is taken, magnified.
+            let whole = Rectangle::from_size(image.size.to_f64().to_logical(1.0));
             let element = MemoryRenderBufferRenderElement::from_buffer(
                 self.backend.renderer(),
                 at.to_f64(),
                 &image.buffer,
                 None,
-                None,
+                Some(whole),
                 Some(shown),
                 Kind::Cursor,
             );
