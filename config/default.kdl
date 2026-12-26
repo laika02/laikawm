@@ -33,8 +33,8 @@ appearance {
         focused "#00000080"
         unfocused "#00000050"
     }
-    // Blurs what is behind translucent windows; with xray only the wallpaper,
-    // which costs less. More passes reach further. Also: brightness, contrast
+    // Blurs what is behind translucent windows; with xray only the wallpaper
+    // even behind floating ones, which costs less. More passes reach further. Also: brightness, contrast
     // and saturation, 1 being neutral.
     blur {
         enabled #false

@@ -43,6 +43,19 @@ render_elements! {
     Pointer = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
+/// Whether nothing below shows through these surfaces anywhere in `area`.
+fn cover(elements: &[Surface], area: Rectangle<i32, Physical>, scale: Scale<f64>) -> bool {
+    use smithay::backend::renderer::element::Element as _;
+    let mut open = vec![area];
+    for e in elements {
+        let at = e.geometry(scale).loc;
+        let opaque = e.opaque_regions(scale);
+        let opaque = opaque.iter().map(|r| Rectangle::new(r.loc + at, r.size));
+        open = Rectangle::subtract_rects_many(open, opaque);
+    }
+    open.is_empty()
+}
+
 /// Top, bottom, left and right strips of width `b` just inside `tile`.
 fn border_strips(tile: Rect, b: i32) -> [Rect; 4] {
     let Rect { x, y, w, h } = tile;
@@ -149,7 +162,7 @@ impl State {
         let mut underlay = draw_layers(below, true);
         let backdrop = self.backdrops.entry(screen.id).or_default();
         match blur {
-            Some((blur, shaders)) if blur.xray => {
+            Some((blur, shaders)) => {
                 let behind = finish(draw_layers(below, false), Point::default());
                 let background = style.background.into();
                 let made = Backdrop::update(
@@ -163,10 +176,11 @@ impl State {
             _ => *backdrop = None,
         }
         let backdrop = backdrop.as_ref();
-        // What shows through a window.
-        let behind = |id: &Id, clip: Rectangle<i32, Physical>, radius, alpha| {
-            if !style.blur.xray {
-                return live(id.clone(), clip, radius, alpha);
+        // What shows through a window. Tiled ones have only the wallpaper
+        // below them, and that needs to be blurred only once.
+        let behind = |id: &Id, kind, clip: Rectangle<i32, Physical>, radius, alpha| {
+            if kind == WindowKind::Floating && !style.blur.xray {
+                return live(id.namespaced(1), clip, radius, alpha);
             }
             let (backdrop, (_, shaders)) = backdrop.zip(blur)?;
             Some(Element::from(Picture {
@@ -229,6 +243,9 @@ impl State {
                 opacity,
                 Kind::Unspecified,
             );
+            let solid_now = contents.rest.is_empty()
+                && contents.stretch == Scale::from(1.0)
+                && cover(&elements, clip, scale);
             let pivot = clip.loc;
             // Under a tab strip or fullscreen, corners stay square.
             let fullscreen = mapped.kind == WindowKind::Fullscreen;
@@ -261,6 +278,7 @@ impl State {
                     client: geometry.size,
                     border,
                     dim: if dims { style.dim_inactive as f32 } else { 0.0 },
+                    solid: solid_now,
                 };
             }
             if let Some(shaders) = shaders {
@@ -274,8 +292,9 @@ impl State {
                 let styled = Styled::new(e, texture, shaders, clip, scale, px(inner_radius))?;
                 Some(styled.map_or_else(Element::from, Element::from))
             }));
-            if mapped.look.blur && !fullscreen {
-                tiles.extend(behind(&mapped.backdrop, clip, px(inner_radius), fade));
+            if mapped.look.blur && !fullscreen && !solid_now {
+                let radius = px(inner_radius);
+                tiles.extend(behind(&mapped.backdrop, mapped.kind, clip, radius, fade));
             }
 
             if mapped.tab_bar > 0 {
@@ -348,8 +367,9 @@ impl State {
             let alpha = ghost.opacity * fade;
             let picture = |p: &Piece| p.picture(shaders, clip, stretch, radius, alpha).into();
             leaving.extend(ghost.drawn.pieces.iter().map(picture));
-            if ghost.blur && !fullscreen {
-                leaving.extend(behind(&ghost.backdrop, clip, radius, fade));
+            let solid = ghost.drawn.solid && fade >= 1.0 && stretch == Scale::from(1.0);
+            if ghost.blur && !fullscreen && !solid {
+                leaving.extend(behind(&ghost.backdrop, ghost.kind, clip, radius, fade));
             }
             if width > 0 {
                 let color = faded(ghost.drawn.border, fade);

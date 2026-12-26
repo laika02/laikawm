@@ -84,6 +84,8 @@ pub struct Drawn {
     pub client: Size<i32, Logical>,
     pub border: Color,
     pub dim: f32,
+    /// Nothing showed through it.
+    pub solid: bool,
 }
 
 /// The picture of a window that is closing or sliding away. Nothing can

@@ -84,8 +84,9 @@ appearance { blur { enabled #true; radius 3; passes 2; }; }
 ```
 
 Blurs what is below a window where it is translucent, by its own drawing or an
-`opacity` rule. That is redone whenever something below changes. With `xray`,
-only the wallpaper shows through, blurred once: cheaper with, say, a video
+`opacity` rule. Tiled windows show the wallpaper, which is blurred only once.
+Floating windows show whatever is below, blurred again whenever that changes.
+With `xray` they show only the wallpaper too: cheaper with, say, a video
 below, but other windows underneath are not seen. Each of `passes` (1-6) doubles the reach, `radius` (0.5-20)
 fine-tunes it; `brightness`, `contrast` and `saturation` (0-2) adjust the
 result.

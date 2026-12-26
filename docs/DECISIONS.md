@@ -117,8 +117,12 @@ its last textures. A swipe shows the next workspace the same way: the model
 changes only when the fingers let go.
 
 Blur copies what has been drawn below an element, through Smithay's
-framebuffer effects, so it is redone only when something below changes. One
-blurred copy of the wallpaper per output remains as the cheaper `xray` choice.
+framebuffer effects, so it is redone only when something below changes. That is
+for floating windows, bars and launchers. Tiled windows have only the wallpaper
+below them, so they share one blurred copy of it per output, as in Hyprland and
+SwayFX; `xray` makes floating windows use that too. Windows that are opaque all
+over get no blur. While tiles pass over each other in an animation, the
+wallpaper shows through rather than the other tile.
 
 ## ADR-19: Hooks only run programs
 

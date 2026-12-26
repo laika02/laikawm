@@ -313,6 +313,18 @@ def profile(t, config):
     step(f"the profiler measures and shows frames (CPU {report['cpu_ms']['average']} ms, GPU {gpu} ms)")
 
 
+def live_blur(t, config, wanted, action, *amount):
+    """Whether anything is blurred anew while the focused window changes."""
+    configure(t, "profiler on\n" + config)
+    for i in range(20):
+        t.ctl(action, "left" if i % 2 else "right", *amount)
+        time.sleep(0.05)
+    [report] = json.loads(t.ctl("profile").stdout)["outputs"]
+    if report["gpu_ms"]:
+        assert (report["blur_gpu_ms"]["max"] > 0) == wanted, report
+    configure(t, config)
+
+
 def striped(path):
     row = b"\0" + b"".join((b"\xff" if x // STRIPE % 2 else b"\0") * 3 for x in range(1280))
     part = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
@@ -345,6 +357,9 @@ def blur(t):
 
     pixel = wait("blur", smooth)
     assert contrast(pixel, 400, 10) == 255, "the wallpaper itself stays sharp"
+    live_blur(t, config(), False, "resize", 20)
+    step("tiled windows share one blurred wallpaper")
+
     # A floating window over the stripes and an opaque tile's edge.
     def over(extra):
         return ("layout { gap-outer 40; }\nappearance { blur { enabled #true; radius 5; passes 3; "
@@ -361,6 +376,10 @@ def blur(t):
     spot = (x + w // 4, y + h - 30)
     wait("tiles through glass", lambda: max(t.screenshot("glass")(*spot)) < 40)
     profile(t, over(""))
+    live_blur(t, over(""), True, "move")
+    # Resizing would leave a gap until the program has caught up.
+    live_blur(t, over("").replace("opacity 0.5", "opacity 1.0"), False, "move")
+    step("opaque windows are not blurred behind")
     configure(t, over("xray #true;"))
     wait("only the wallpaper", lambda: 40 < t.screenshot("xray")(*spot)[0] < 200)
     t.ctl("close", glass["id"])
