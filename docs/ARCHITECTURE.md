@@ -1,0 +1,60 @@
+# Architecture
+
+```text
+ keys, pointer        IPC request
+      |                    |
+ input.rs             ipc.rs            both build a wm_core::Command
+      \____________________/
+                |
+        State::apply (state.rs)
+                |
+        Model::apply (wm-core)          validates, then commits or errors
+                |
+        State::sync                     configures, focus, visibility, redraw
+```
+
+| Crate | Role |
+|---|---|
+| `wm-core` | Pure model: split tree, geometry, workspaces, commands |
+| `wm-ipc` | JSON-RPC parsing and errors, shared constants |
+| `laikawm` | The process: protocols, rendering, input, IPC server |
+| `laikactl` | CLI client |
+
+## State ownership
+
+`Model` is authoritative for which windows exist, where they are and which is
+focused. `State::windows` maps each `WindowId` to its live surface. Window ids
+are never reused within a run. `revision` rises with every committed change,
+and a failed command changes nothing.
+
+The tree owns its nodes by value, so cycles and dangling nodes cannot be
+expressed. The property test in `crates/wm-core/tests/scenarios.rs` checks the
+rest: each window in exactly one place, no overlaps, tiles inside the output,
+focus on a visible window.
+
+## Toplevel lifecycle
+
+`State::toplevel_committed` implements it:
+
+1. `new_toplevel`: kept in `unmapped`; the model does not know it.
+2. First commit, no buffer: the tile is predicted on a clone of the model and
+   sent as the initial configure. A client that never draws reserves nothing.
+3. First buffer: added to the model.
+4. Null buffer: back to step 1. Destroyed: removed.
+
+A client may lag behind its tile or refuse the size. Drawing is clipped to
+the tile; `client_size` in IPC shows what the client has really drawn.
+
+## Frames
+
+A frame is drawn only after `queue_redraw`. If damage tracking finds nothing
+to present, frame callbacks are answered by a one-refresh timer, since no
+buffer swap paces the client. Hidden windows get no callbacks.
+
+## Event loop
+
+One calloop loop on one thread. Do not call `State::apply` from inside a
+keyboard or pointer callback: focus changes take the same lock. `on_key`
+shows the pattern: return an action, run it afterwards.
+
+An IPC client whose replies no longer fit its socket buffer is dropped.

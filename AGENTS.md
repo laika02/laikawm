@@ -1,0 +1,29 @@
+# Working on laikawm
+
+Read [STATUS.md](STATUS.md) first ("Resume here"), then the relevant part of
+[PROJECT.md](PROJECT.md), the owner's specification. Do not rewrite PROJECT.md.
+
+## Commands
+
+```sh
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build && python3 tests/nested_smoke.py target/debug
+tools/remote.sh test --workspace      # same, on the owner's build host
+```
+
+## Rules
+
+- Never test in the owner's live session. `tests/nested_smoke.py` brings its
+  own headless Sway; use it or copy its isolation.
+- `wm-core` stays free of Wayland and graphics types. Every user action is a
+  `wm_core::Command` through `State::apply`; do not add a second path.
+- Never block the event loop.
+- Check Smithay calls against the pinned revision, not docs.rs. Smithay asks
+  that AI not be used to write issues or pull requests there; leave upstream
+  contact to the owner.
+- Do not advertise a protocol global that is not implemented and exercised.
+- Local only: no pushing, publishing or hosting unless asked.
+- No license is chosen; do not add one or copy in incompatible code.
+- A feature is done when it was exercised. Update STATUS.md and
+  docs/PROTOCOLS.md in the same commit, and record what was *not* tested.

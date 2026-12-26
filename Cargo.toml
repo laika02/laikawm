@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+wm-core = { path = "crates/wm-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wm-ipc = { path = "crates/wm-ipc" }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Pinned git revision: see docs/DECISIONS.md, ADR-1.
+[workspace.dependencies.smithay]
+git = "https://github.com/Smithay/smithay"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
+features = ["backend_winit", "backend_drm", "wayland_frontend", "desktop"]
+
+[profile.dev.package."*"]
+opt-level = 1

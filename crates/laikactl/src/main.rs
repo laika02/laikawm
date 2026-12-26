@@ -1,0 +1,127 @@
+//! Command-line client. Results go to stdout as JSON, errors to stderr.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+
+const USAGE: &str = "\
+Usage: laikactl [--socket PATH] COMMAND
+
+  version                      compositor and protocol version
+  get [state|windows|workspaces|output]
+  focus left|right|up|down     focus the neighbouring tile
+  focus-window ID
+  swap DIRECTION               exchange places with the neighbour
+  move DIRECTION               reinsert beyond the neighbour
+  move-to-workspace N
+  resize DIRECTION PIXELS      move the divider in that direction
+  split horizontal|vertical|none   split axis for the next window only
+  workspace N
+  close [ID]                   ask a window to close
+  quit                         stop the compositor
+  raw METHOD [PARAMS_JSON]
+
+The socket defaults to $LAIKAWM_SOCKET.
+Exit status: 0 success, 1 request failed, 2 bad usage.";
+
+fn number(text: &str) -> Result<i64> {
+    text.parse()
+        .with_context(|| format!("'{text}' is not a number"))
+}
+
+/// Translates arguments to a method, params and an optional result field.
+fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
+    let (method, params) = match args {
+        ["version"] => ("system.version", json!({})),
+        ["get"] | ["get", "state"] => ("state.get", json!({})),
+        ["get", field @ ("windows" | "workspaces" | "output")] => {
+            return Ok(("state.get".into(), json!({}), Some(field.to_string())));
+        }
+        ["focus", d] => ("window.focus_direction", json!({ "direction": d })),
+        ["focus-window", id] => ("window.focus", json!({ "window_id": number(id)? })),
+        ["swap", d] => ("window.swap", json!({ "direction": d })),
+        ["move", d] => ("window.move", json!({ "direction": d })),
+        ["move-to-workspace", n] => (
+            "window.move_to_workspace",
+            json!({ "workspace": number(n)? }),
+        ),
+        ["resize", d, px] => (
+            "layout.resize",
+            json!({ "direction": d, "amount": number(px)? }),
+        ),
+        ["split", "none"] => ("layout.split_next", json!({ "axis": null })),
+        ["split", axis] => ("layout.split_next", json!({ "axis": axis })),
+        ["workspace", n] => ("workspace.select", json!({ "workspace": number(n)? })),
+        ["close"] => ("window.close", json!({})),
+        ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
+        ["quit"] => ("system.quit", json!({})),
+        ["raw", method] => (*method, json!({})),
+        ["raw", method, params] => (
+            *method,
+            serde_json::from_str(params).context("PARAMS_JSON is not valid JSON")?,
+        ),
+        _ => bail!("unrecognised command"),
+    };
+    Ok((method.to_string(), params, None))
+}
+
+fn call(socket: &str, method: &str, params: Value) -> Result<Value> {
+    let mut stream =
+        UnixStream::connect(socket).with_context(|| format!("cannot connect to {socket}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    writeln!(stream, "{request}")?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .context("no reply from laikawm")?;
+    let mut reply: Value = serde_json::from_str(&line).context("malformed reply from laikawm")?;
+    if let Some(error) = reply.get("error") {
+        bail!("{}", error["message"].as_str().unwrap_or("unknown error"));
+    }
+    Ok(reply["result"].take())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if matches!(args[..], ["-h" | "--help" | "help"]) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let mut socket = std::env::var(wm_ipc::SOCKET_ENV).ok();
+    if let ["--socket", path, ..] = args[..] {
+        socket = Some(path.to_string());
+        args.drain(..2);
+    }
+    let (method, params, field) = match request(&args) {
+        Ok(request) => request,
+        Err(e) => {
+            eprintln!("laikactl: {e:#}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(socket) = socket else {
+        eprintln!(
+            "laikactl: no socket: set {} or pass --socket",
+            wm_ipc::SOCKET_ENV
+        );
+        return ExitCode::from(2);
+    };
+    match call(&socket, &method, params) {
+        Ok(result) => {
+            let shown = field.map_or(&result, |f| &result[f]);
+            // A closed pipe (`laikactl get | head`) is not worth a panic.
+            let _ = writeln!(std::io::stdout(), "{shown:#}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("laikactl: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,46 @@
+# IPC
+
+JSON-RPC 2.0 over a Unix stream socket, one JSON object per line. Protocol
+version 1, unstable until M3.
+
+The socket is `$XDG_RUNTIME_DIR/laikawm/<wayland socket>/ipc.sock` in a
+directory with mode 0700; `LAIKAWM_SOCKET` holds the path for child processes.
+Any process of the same user can connect: this is not a sandbox boundary.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"layout.resize","params":{"direction":"right","amount":20}}
+{"id":1,"jsonrpc":"2.0","result":{"outcome":"changed","revision":12}}
+```
+
+A connection may carry any number of requests. Requests without an `id` get
+no reply. Batches are refused. A request over 64 KiB closes the connection.
+
+| Method | Params | `laikactl` |
+|---|---|---|
+| `system.version` | | `version` |
+| `system.quit` | | `quit` |
+| `state.get` | | `get [windows\|workspaces\|output]` |
+| `window.focus` | `window_id` | `focus-window ID` |
+| `window.focus_direction` | `direction` | `focus DIR` |
+| `window.swap` | `direction` | `swap DIR` |
+| `window.move` | `direction` | `move DIR` |
+| `window.move_to_workspace` | `workspace` | `move-to-workspace N` |
+| `window.close` | `window_id` (optional) | `close [ID]` |
+| `layout.resize` | `direction`, `amount` | `resize DIR PX` |
+| `layout.split_next` | `axis`: `horizontal`, `vertical` or null | `split AXIS` |
+| `workspace.select` | `workspace` | `workspace N` |
+
+`direction` is `left`, `right`, `up` or `down`. Commands act on the focused
+window. Geometry is in global logical pixels.
+
+`outcome` is `changed`; `unchanged` when valid but without effect, such as
+focusing past the last tile; or `requested` for close, which the client may
+refuse.
+
+| Error code | Meaning |
+|---|---|
+| -32700, -32600 | Not JSON; not a valid request |
+| -32601, -32602 | Unknown method; bad params |
+| -32000 | Understood but impossible, e.g. no such window |
+
+Not implemented: subscriptions, atomic layout edits.
