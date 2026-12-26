@@ -28,6 +28,7 @@ binds {
 }
 mode "resize" {
     Right repeat=#true { resize "right" 5; }
+    Down repeat=#true { resize "down" 5; }
     Escape { exit-mode; }
 }
 window-rule { match title="^main$"; floating #true; size 400 300; }
@@ -134,6 +135,32 @@ def keyboard(t, a_id):
     time.sleep(0.2)
     assert width() == stopped and t.state()["mode"] is None
     step("a held binding repeats until released")
+
+    # Two at once, on a floating window, which can grow both ways.
+    t.ctl("focus-window", a_id)
+    t.ctl("float")
+    size = lambda: [t.window(a_id)["rect"][side] for side in "wh"]
+    wait("floating", lambda: t.window(a_id)["kind"] == "floating")
+    t.ctl("resize", "left", 200)
+    t.ctl("resize", "up", 200)
+    t.user.press("alt", "r")
+    w, h = size()
+    t.user.hold("right")
+    time.sleep(0.1)
+    t.user.hold("down")
+    wait("both directions", lambda: size()[0] >= w + 50 and size()[1] >= h + 50)
+    t.user.release("right")
+    w, h = size()
+    wait("the one still held", lambda: size()[1] >= h + 25)
+    assert size()[0] == w, "released"
+    t.user.release("down")
+    after = size()
+    time.sleep(0.2)
+    assert size() == after
+    t.user.press("esc")
+    t.ctl("float")
+    wait("tiled", lambda: t.window(a_id)["kind"] == "tiled")
+    step("two held resize keys work together")
 
     t.configure(CONFIG.replace("keyboard {", 'keyboard { layout "de";') + "focus { follows-mouse #true; }")
     t.user.move(*center(t.window(b_id)))

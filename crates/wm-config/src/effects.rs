@@ -59,8 +59,10 @@ pub struct Animations {
     pub enabled: bool,
     pub window_open: Animation,
     pub window_close: Animation,
-    /// Moving and resizing, by whatever cause except dragging.
+    /// Being moved, or resized by what happens to other windows.
     pub window_move: Animation,
+    /// By keys or commands. Dragging is never animated.
+    pub window_resize: Animation,
     pub workspace_switch: Animation,
 }
 

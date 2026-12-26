@@ -174,10 +174,9 @@ impl State {
                     .collect()
             }
         };
-        for command in commands {
-            if let Err(e) = self.apply(&command) {
-                tracing::debug!("drag: {e}");
-            }
+        // Both edges of a corner at once.
+        if let Err((_, e)) = self.apply_together(&commands) {
+            tracing::debug!("drag: {e}");
         }
     }
 

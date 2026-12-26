@@ -381,6 +381,7 @@ impl State {
         // Whatever this change is, it ends what the fingers were doing.
         let swiped = self.slide.take();
         let snap = std::mem::take(&mut self.snap) || self.drag.is_some();
+        let resizing = std::mem::take(&mut self.resizing);
         if !self.animates() {
             self.ghosts.clear();
             self.strips.clear();
@@ -485,7 +486,8 @@ impl State {
                 }
             } else if mapped.rect != to {
                 let old = mapped.old_for(to);
-                mapped.motion = start(seen.0, seen.1, style.window_move);
+                let way = if resizing { style.window_resize } else { style.window_move };
+                mapped.motion = start(seen.0, seen.1, way);
                 if let Some(motion) = &mut mapped.motion {
                     motion.old = old;
                 }

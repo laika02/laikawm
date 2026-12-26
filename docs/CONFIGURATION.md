@@ -116,8 +116,9 @@ animations {
 }
 ```
 
-The others are `window-close`, `window-move` (also resizing) and
-`workspace-switch`. `curve` takes `"linear"`, `"ease"`, `"ease-in"`,
+The others are `window-close`, `window-move`, `window-resize` and
+`workspace-switch`. For resizing with held keys, a `"linear"` curve that takes
+as long as one repetition (1000 / `repeat-rate` ms) is the smoothest. `curve` takes `"linear"`, `"ease"`, `"ease-in"`,
 `"ease-out"`, `"ease-in-out"` or the numbers of a CSS `cubic-bezier()`. A
 duration of 0 turns one off. Only the picture is animated: focus, clicks and
 IPC go by the final places at once. When a window changes size its contents

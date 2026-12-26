@@ -27,9 +27,13 @@
 - Window contents keep still while a window changes size, rather than being
   stretched.
 - The pointer is no longer cut off and magnified on scaled displays.
-- `profiler on` shows frame times on screen; `laikactl profile` prints them.
-- Workspace swipes track the fingers, also when the last switch is not over. Live blur, also behind bars and
-  launchers by `layer-rule`.
+- Resizing with keys follows them closely, and two held at once resize
+  diagonally.
+- `profiler on` shows frame times on screen, in the colors of the theme;
+  `laikactl profile` prints them.
+- Workspace swipes track the fingers, also when the last switch is not over. Live blur
+  behind floating windows, also bars and launchers by `layer-rule`; tiled ones
+  share one blurred wallpaper.
 - Animations, background blur, night light (also through gammastep), hooks, and
   `laikactl batch` for several layout changes as one.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.

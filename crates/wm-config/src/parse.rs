@@ -45,6 +45,7 @@ pub fn base() -> Config {
             window_open: NO_ANIMATION,
             window_close: NO_ANIMATION,
             window_move: NO_ANIMATION,
+            window_resize: NO_ANIMATION,
             workspace_switch: NO_ANIMATION,
         },
         night_light: NightLight { temperature: 4000, schedule: None },
@@ -392,6 +393,7 @@ impl Source<'_> {
                 "window-open" => &mut animations.window_open,
                 "window-close" => &mut animations.window_close,
                 "window-move" => &mut animations.window_move,
+                "window-resize" => &mut animations.window_resize,
                 "workspace-switch" => &mut animations.workspace_switch,
                 _ => return Err(self.unknown(n, "animations")),
             };

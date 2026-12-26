@@ -18,7 +18,10 @@ use smithay::{
             RelativeMotionEvent,
         },
     },
-    reexports::calloop::timer::{TimeoutAction, Timer},
+    reexports::calloop::{
+        RegistrationToken,
+        timer::{TimeoutAction, Timer},
+    },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
@@ -47,6 +50,24 @@ fn is_modifier(key: Keysym) -> bool {
     let raw = key.raw();
     (Keysym::Shift_L.raw()..=Keysym::Hyper_R.raw()).contains(&raw)
         || (Keysym::ISO_Lock.raw()..=Keysym::ISO_Level5_Lock.raw()).contains(&raw)
+}
+
+/// How long a resizing key is held before it repeats, at most.
+const RESIZE_DELAY: Duration = Duration::from_millis(200);
+
+/// Bindings that run again and again while their keys are held.
+pub struct Repeating {
+    token: RegistrationToken,
+    held: Vec<(Keycode, Bind)>,
+}
+
+/// The commands of a binding that does nothing but resize.
+fn resizes(bind: &Bind) -> Option<Vec<Command>> {
+    let resize = |action: &Action| match action {
+        Action::Command(command @ Command::Resize { .. }) => Some(command.clone()),
+        _ => None,
+    };
+    bind.actions.iter().map(resize).collect()
 }
 
 impl State {
@@ -131,20 +152,52 @@ impl State {
         if !bind.repeat {
             return;
         }
+        if let Some(repeating) = &mut self.repeating {
+            // Only happens if `joins` said so.
+            repeating.held.push((code, bind));
+            return;
+        }
         let keyboard = &self.settings.current.keyboard;
         let interval = Duration::from_secs(1) / keyboard.repeat_rate as u32;
-        let timer = Timer::from_duration(Duration::from_millis(keyboard.repeat_delay as u64));
-        let token = self.loop_handle.insert_source(timer, move |_, _, state| {
-            for action in &bind.actions {
-                state.run(action.clone());
-            }
+        let mut delay = Duration::from_millis(keyboard.repeat_delay as u64);
+        if resizes(&bind).is_some() {
+            // Nobody types here, and waiting makes it feel slow.
+            delay = delay.min(RESIZE_DELAY);
+        }
+        let token = self.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, s| {
+            s.repeat();
             TimeoutAction::ToDuration(interval)
         });
-        self.repeating = token.ok().map(|token| (code, token));
+        self.repeating = token.ok().map(|token| Repeating { token, held: vec![(code, bind)] });
+    }
+
+    fn repeat(&mut self) {
+        let Some(repeating) = &self.repeating else { return };
+        let binds: Vec<Bind> = repeating.held.iter().map(|(_, bind)| bind.clone()).collect();
+        // Two directions at once are one change: diagonal, not a staircase.
+        let together: Option<Vec<_>> = binds.iter().map(resizes).collect();
+        if let Some(commands) = together.map(|all| all.concat()) {
+            if let Err((_, e)) = self.apply_together(&commands) {
+                tracing::warn!("resizing: {e}");
+            }
+            return;
+        }
+        for action in binds.into_iter().flat_map(|bind| bind.actions) {
+            self.run(action);
+        }
+    }
+
+    /// Whether a key does its part along with those held already, rather
+    /// than taking over from them.
+    fn joins(&self, press: Option<&Press>) -> bool {
+        let Some(Press::Bind(new)) = press else { return false };
+        let resizing = |bind: &Bind| bind.repeat && resizes(bind).is_some();
+        let held = self.repeating.as_ref().map(|r| &r.held);
+        resizing(new) && held.is_some_and(|held| held.iter().all(|(_, bind)| resizing(bind)))
     }
 
     pub fn stop_repeat(&mut self) {
-        if let Some((_, token)) = self.repeating.take() {
+        if let Some(Repeating { token, .. }) = self.repeating.take() {
             self.loop_handle.remove(token);
         }
     }
@@ -284,9 +337,13 @@ impl State {
             }
         }
         let (code, key_state) = (event.key_code(), event.state());
-        // Another key takes over; only that key's own release ends it.
-        if key_state == KeyState::Pressed || self.repeating.as_ref().is_some_and(|r| r.0 == code) {
-            self.stop_repeat();
+        if let Some(repeating) = &mut self.repeating
+            && key_state == KeyState::Released
+        {
+            repeating.held.retain(|(held, _)| *held != code);
+            if repeating.held.is_empty() {
+                self.stop_repeat();
+            }
         }
         let serial = SERIAL_COUNTER.next_serial();
         let press =
@@ -316,6 +373,10 @@ impl State {
                     None => FilterResult::Forward,
                 }
             });
+        // Another key takes over; only that key's own release ends it.
+        if key_state == KeyState::Pressed && !self.joins(press.as_ref()) {
+            self.stop_repeat();
+        }
         // Run outside the callback: actions take the keyboard lock again.
         match press {
             Some(Press::Bind(bind)) => self.trigger(code, bind),

@@ -77,6 +77,16 @@ def tiles(t):
     wait("same divider", lambda: now(left) == (x, y, w - 20, h))
     step("Mod+right drag moves the divider from either side")
 
+    t.ctl("focus-window", right)
+    t.user.press("alt", "enter")
+    below = t.settled(3)[-1]["id"]
+    x, y, w, h = now(below)
+    drag(t, (x + 20, y + 20), (x - 30, y - 20), BTN_RIGHT)
+    wait("both dividers", lambda: now(below) == (x - 50, y - 40, w + 50, h + 40))
+    t.ctl("close", below)
+    t.settled(2)
+    step("dragging a tile's corner moves two dividers")
+
     # Carry a tile to an empty workspace.
     start = center(t.window(a_id))
     t.user.move(*start)

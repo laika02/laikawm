@@ -400,10 +400,8 @@ impl State {
             return Err(RpcError::failed(format!("the revision is {revision} by now")));
         }
         let outcome = self
-            .model
-            .apply_all(&commands)
+            .apply_together(&commands)
             .map_err(|(i, e)| RpcError::failed(format!("command {}: {e}", i + 1)))?;
-        self.sync();
         Ok(json!({ "outcome": outcome, "revision": self.model.revision() }))
     }
 

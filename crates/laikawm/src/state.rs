@@ -34,7 +34,7 @@ use smithay::{
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
-            RegistrationToken, generic::Generic,
+            generic::Generic,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -101,6 +101,7 @@ use crate::{
     drag::Drag,
     effects::{Frame, Shaders},
     hooks::Running,
+    input::Repeating,
     ipc::Published,
     lock::Lock,
     night::Night,
@@ -256,6 +257,8 @@ pub struct State {
     pub shown_workspaces: HashMap<OutputId, WorkspaceId>,
     /// The next change of places is not to be animated.
     pub snap: bool,
+    /// The next change of places comes from resizing.
+    pub resizing: bool,
 
     pub backend: Backend,
     pub screens: Vec<Screen>,
@@ -284,8 +287,8 @@ pub struct State {
     pub settings: Settings,
     /// The active binding mode; `None` is the normal one.
     pub mode: Option<String>,
-    /// The held key whose binding is repeating.
-    pub repeating: Option<(Keycode, RegistrationToken)>,
+    /// Held keys whose bindings are repeating.
+    pub repeating: Option<Repeating>,
     /// Window under the pointer at the last motion, for focus-follows-mouse.
     pub hovered: Option<WindowId>,
     pub subscribers: Vec<UnixStream>,
@@ -438,6 +441,7 @@ impl State {
             backdrops: HashMap::new(),
             shown_workspaces: HashMap::new(),
             snap: false,
+            resizing: false,
             shaders,
             cursors,
             cursor: CursorImageStatus::default_named(),
@@ -542,8 +546,19 @@ impl State {
 
     /// The one entry point for user actions, whatever their origin.
     pub fn apply(&mut self, command: &Command) -> Result<Outcome, CommandError> {
-        let outcome = self.model.apply(command)?;
+        self.apply_together(std::slice::from_ref(command)).map_err(|(_, e)| e)
+    }
+
+    /// Several of them as one change, or none if one is impossible.
+    pub fn apply_together(
+        &mut self,
+        commands: &[Command],
+    ) -> Result<Outcome, (usize, CommandError)> {
+        let outcome = self.model.apply_all(commands)?;
         if outcome == Outcome::Changed {
+            self.resizing = commands
+                .iter()
+                .all(|c| matches!(c, Command::Resize { .. } | Command::MoveEdge { .. }));
             self.sync();
         }
         Ok(outcome)

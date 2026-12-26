@@ -26,6 +26,7 @@ animations {
     window-open { duration-ms 1500; curve "linear"; }
     window-close { duration-ms 1500; curve "linear"; }
     window-move { duration-ms 1500; curve "linear"; }
+    window-resize { duration-ms 1500; curve "linear"; }
     workspace-switch { duration-ms 1500; curve "linear"; }
 }
 """
