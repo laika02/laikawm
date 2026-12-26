@@ -143,7 +143,7 @@ impl State {
             let probe = probe.clone();
             Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha, probe }))
         };
-        let mut draw_layers = |layers: &[Layer], blurs: bool| {
+        let draw_layers = |renderer: &mut GlesRenderer, layers: &[Layer], blurs: bool| {
             let mut out: Vec<Element> = Vec::new();
             for layer in layers.iter().flat_map(|l| map.layers_on(*l).rev()) {
                 let Some(geometry) = map.layer_geometry(layer) else { continue };
@@ -159,36 +159,43 @@ impl State {
             }
             out
         };
-        let mut overlay = draw_layers(above, true);
-        let mut underlay = draw_layers(below, true);
+        let mut overlay = draw_layers(renderer, above, true);
+        let mut underlay = draw_layers(renderer, below, true);
         let backdrop = self.backdrops.entry(screen.id).or_default();
-        match blur {
-            Some((blur, shaders)) => {
-                let behind = finish(draw_layers(below, false), Point::default());
+        if blur.is_none() {
+            *backdrop = None;
+        }
+        let mut checked = false;
+        // What shows through a window. Tiled ones have only the wallpaper
+        // below them, and that needs to be blurred only once, and not at all
+        // before the first window asks for it.
+        let mut behind = |renderer: &mut GlesRenderer,
+                          id: &Id,
+                          kind,
+                          clip: Rectangle<i32, Physical>,
+                          radius,
+                          alpha| {
+            if kind == WindowKind::Floating && !style.blur.xray {
+                return live(id.namespaced(1), clip, radius, alpha);
+            }
+            let (blur, shaders) = blur?;
+            if !std::mem::replace(&mut checked, true) {
+                let sharp = finish(draw_layers(renderer, below, false), Point::default());
                 let background = style.background.into();
                 let made = Backdrop::update(
-                    backdrop, renderer, shaders, &behind, pixels, scale.x, blur, background,
+                    backdrop, renderer, shaders, &sharp, pixels, scale.x, blur, background,
                 );
                 if let Err(e) = made {
                     tracing::warn!("blur: {e:#}");
                     *backdrop = None;
                 }
             }
-            _ => *backdrop = None,
-        }
-        let backdrop = backdrop.as_ref();
-        // What shows through a window. Tiled ones have only the wallpaper
-        // below them, and that needs to be blurred only once.
-        let behind = |id: &Id, kind, clip: Rectangle<i32, Physical>, radius, alpha| {
-            if kind == WindowKind::Floating && !style.blur.xray {
-                return live(id.namespaced(1), clip, radius, alpha);
-            }
-            let (backdrop, (_, shaders)) = backdrop.zip(blur)?;
+            let backdrop = backdrop.as_ref()?;
             Some(Element::from(Picture {
                 id: id.clone(),
                 commit: backdrop.commit,
                 program: shaders.clone(),
-                texture: backdrop.texture.clone(),
+                texture: backdrop.texture().clone(),
                 src: Rectangle::new(
                     (clip.loc.x as f64, clip.loc.y as f64).into(),
                     (clip.size.w as f64, clip.size.h as f64).into(),
@@ -295,7 +302,7 @@ impl State {
             }));
             if mapped.look.blur && !fullscreen && !solid_now {
                 let radius = px(inner_radius);
-                tiles.extend(behind(&mapped.backdrop, mapped.kind, clip, radius, fade));
+                tiles.extend(behind(renderer, &mapped.backdrop, mapped.kind, clip, radius, fade));
             }
 
             if mapped.tab_bar > 0 {
@@ -370,7 +377,7 @@ impl State {
             leaving.extend(ghost.drawn.pieces.iter().map(picture));
             let solid = ghost.drawn.solid && fade >= 1.0 && stretch == Scale::from(1.0);
             if ghost.blur && !fullscreen && !solid {
-                leaving.extend(behind(&ghost.backdrop, ghost.kind, clip, radius, fade));
+                leaving.extend(behind(renderer, &ghost.backdrop, ghost.kind, clip, radius, fade));
             }
             if width > 0 {
                 let color = faded(ghost.drawn.border, fade);

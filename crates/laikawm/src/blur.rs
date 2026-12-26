@@ -4,7 +4,10 @@
 //! [`Backdrop`] is the cheaper alternative: one blurred copy of the wallpaper
 //! per output, as if other windows were not there.
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, anyhow};
 use smithay::{
@@ -38,12 +41,17 @@ struct Key {
     background: Color32F,
 }
 
+/// How long after a change of the wallpaper the next is expected, as in a
+/// transition or a video. Until then, the textures to blur in are kept.
+const SETTLED: Duration = Duration::from_secs(1);
+
 pub struct Backdrop {
     key: Key,
     /// Tells whether the wallpaper changed.
     changes: OutputDamageTracker,
-    /// As large as the output.
-    pub texture: GlesTexture,
+    /// Its result is as large as the output.
+    shop: Workshop,
+    changed: Instant,
     pub commit: CommitCounter,
 }
 
@@ -88,7 +96,7 @@ fn pass(
 
 /// Textures to blur in, for one size and number of passes.
 struct Workshop {
-    /// The original, and ever smaller copies.
+    /// The original, and ever smaller copies. None while not needed.
     levels: Vec<GlesTexture>,
     result: GlesTexture,
     size: Size<i32, Physical>,
@@ -103,12 +111,22 @@ impl Workshop {
         transform: Transform,
         passes: i32,
     ) -> Result<Self> {
+        let levels = Self::levels(renderer, size, transform, passes)?;
+        Ok(Self { levels, result: target(renderer, size)?, size, transform })
+    }
+
+    fn levels(
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        transform: Transform,
+        passes: i32,
+    ) -> Result<Vec<GlesTexture>> {
         let mut levels = vec![target(renderer, transform.transform_size(size))?];
         for i in 1..=passes {
             let size = Size::from(((size.w >> i).max(1), (size.h >> i).max(1)));
             levels.push(target(renderer, size)?);
         }
-        Ok(Self { levels, result: target(renderer, size)?, size, transform })
+        Ok(levels)
     }
 
     fn fits(&self, size: Size<i32, Physical>, transform: Transform, passes: i32) -> bool {
@@ -149,24 +167,6 @@ impl Workshop {
         }
         Ok(())
     }
-}
-
-fn blurred(
-    renderer: &mut GlesRenderer,
-    shaders: &Shaders,
-    elements: &[OutputElement],
-    key: &Key,
-) -> Result<GlesTexture> {
-    let mut shop = Workshop::new(renderer, key.size, Transform::Normal, key.blur.passes)?;
-    {
-        let sharp = &mut shop.levels[0];
-        let mut framebuffer = renderer.bind(sharp).map_err(|e| anyhow!("bind: {e}"))?;
-        OutputDamageTracker::new(key.size, key.scale, Transform::Normal)
-            .render_output(renderer, &mut framebuffer, 0, elements, key.background)
-            .map_err(|e| anyhow!("draw: {e}"))?;
-    }
-    shop.blur(renderer, shaders, &key.blur)?;
-    Ok(shop.result)
 }
 
 /// Blurs what is below it, inside a rounded rectangle.
@@ -310,19 +310,49 @@ impl Backdrop {
         let key = Key { size, scale, blur, background };
         if let Some(old) = slot.as_mut().filter(|old| old.key == key) {
             if matches!(old.changes.damage_output(1, elements), Ok((None, _))) {
+                if old.changed.elapsed() > SETTLED {
+                    old.shop.levels.clear();
+                }
                 return Ok(());
             }
-            old.texture = blurred(renderer, shaders, elements, &key)?;
             old.commit.increment();
-            return Ok(());
+            return old.refresh(renderer, shaders, elements);
         }
-        let texture = blurred(renderer, shaders, elements, &key)?;
-        let mut changes = OutputDamageTracker::new(size, scale, Transform::Normal);
-        let _ = changes.damage_output(1, elements);
         // Must differ from the old one's, or windows would keep showing that.
         let mut commit = slot.as_ref().map(|old| old.commit).unwrap_or_default();
         commit.increment();
-        *slot = Some(Self { key, changes, texture, commit });
-        Ok(())
+        // Free the old ones first.
+        *slot = None;
+        let shop = Workshop::new(renderer, size, Transform::Normal, blur.passes)?;
+        let mut changes = OutputDamageTracker::new(size, scale, Transform::Normal);
+        let _ = changes.damage_output(1, elements);
+        let new = slot.insert(Self { key, changes, shop, changed: Instant::now(), commit });
+        new.refresh(renderer, shaders, elements)
+    }
+
+    pub fn texture(&self) -> &GlesTexture {
+        &self.shop.result
+    }
+
+    fn refresh(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: &Shaders,
+        elements: &[OutputElement],
+    ) -> Result<()> {
+        let Key { size, scale, blur, background } = self.key;
+        let shop = &mut self.shop;
+        self.changed = Instant::now();
+        if shop.levels.is_empty() {
+            shop.levels = Workshop::levels(renderer, size, shop.transform, blur.passes)?;
+        }
+        {
+            let sharp = &mut shop.levels[0];
+            let mut framebuffer = renderer.bind(sharp).map_err(|e| anyhow!("bind: {e}"))?;
+            OutputDamageTracker::new(size, scale, Transform::Normal)
+                .render_output(renderer, &mut framebuffer, 0, elements, background)
+                .map_err(|e| anyhow!("draw: {e}"))?;
+        }
+        shop.blur(renderer, shaders, &blur)
     }
 }
