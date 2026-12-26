@@ -26,7 +26,7 @@
   stretched.
 - The pointer is no longer cut off and magnified on scaled displays.
 - `profiler on` shows frame times on screen; `laikactl profile` prints them.
-- Workspace swipes follow the fingers. Live blur, also behind bars and
+- Workspace swipes track the fingers. Live blur, also behind bars and
   launchers by `layer-rule`.
 - Animations, background blur, night light (also through gammastep), hooks, and
   `laikactl batch` for several layout changes as one.

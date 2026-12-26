@@ -1,5 +1,5 @@
-//! Touchpad swipes. Those bound to a change of workspace pull it in under
-//! the fingers; all others act once, at the end.
+//! Touchpad swipes. Those bound to a change of workspace move it in along
+//! with the fingers; all others act once, at the end.
 
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,8 @@ pub struct Slide {
     /// Where the workspace comes from: a screen's width to the right, or to
     /// the left if negative.
     pub from: i32,
+    /// Whether the fingers go left for it.
+    leftward: bool,
     command: Command,
     /// Windows of the workspace that comes, and of the one that goes.
     pub guests: Vec<WindowId>,
@@ -72,14 +74,13 @@ impl State {
         if self.slide.is_none() && (x.abs() < DECIDED || x.abs() < y.abs()) {
             return;
         }
-        // Fingers going left pull in what is on the right.
-        let from_right = x < 0.0;
-        if self.slide.as_ref().is_none_or(|s| (s.from > 0) != from_right) {
+        let leftward = x < 0.0;
+        if self.slide.as_ref().is_none_or(|s| s.leftward != leftward) {
             self.drop_slide();
-            self.slide = self.slide_from(fingers, from_right);
+            self.slide = self.slide_from(fingers, leftward);
         }
         let Some(slide) = &self.slide else { return };
-        let offset = ((x / FULL).clamp(-1.0, 1.0) * slide.from.abs() as f64).round() as i32;
+        let offset = ((x.abs() / FULL).min(1.0) * -slide.from as f64).round() as i32;
         for id in &slide.leaving {
             self.windows.entry(*id).and_modify(|m| m.shift = offset);
         }
@@ -94,7 +95,7 @@ impl State {
         let Point { x, y, .. } = swipe.travelled;
         if let Some(slide) = &self.slide {
             let speed = if swipe.last.elapsed() > REST { 0.0 } else { swipe.speed };
-            let speed = if slide.from > 0 { -speed } else { speed };
+            let speed = if slide.leftward { -speed } else { speed };
             if !cancelled && is_meant(x.abs() / FULL, speed) {
                 let command = slide.command.clone();
                 self.run(Action::Command(command));
@@ -125,11 +126,11 @@ impl State {
     }
 
     /// What this swipe would pull in, if it is bound to a change of workspace.
-    fn slide_from(&mut self, fingers: u32, from_right: bool) -> Option<Slide> {
+    fn slide_from(&mut self, fingers: u32, leftward: bool) -> Option<Slide> {
         if !self.animates() || self.drag.is_some() {
             return None;
         }
-        let direction = if from_right { Direction::Left } else { Direction::Right };
+        let direction = if leftward { Direction::Left } else { Direction::Right };
         let bind = self.settings.current.triggers.get(&Trigger::Swipe(fingers, direction))?;
         let [Action::Command(command)] = &bind.actions[..] else { return None };
         let command = command.clone();
@@ -162,8 +163,15 @@ impl State {
             guests.push(place.window_id);
         }
         self.ghosts.retain(|g| !guests.contains(&g.window));
+        // Later ones are on the right, as when a key switches. The next one is
+        // there too when it is the first again.
+        let from_right = match command {
+            Command::NextWorkspace {} => true,
+            Command::PreviousWorkspace {} => false,
+            _ => new > old,
+        };
         let from = if from_right { width } else { -width };
-        Some(Slide { output, from, command, guests, leaving, focus: trial.focused() })
+        Some(Slide { output, from, leftward, command, guests, leaving, focus: trial.focused() })
     }
 }
 

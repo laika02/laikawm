@@ -126,10 +126,11 @@ are not stretched; the edge moves over them. Dragging is never animated.
 
 With animations on, a left or right swipe whose only action changes the
 workspace (`workspace-next`, `workspace-previous`, `workspace`,
-`workspace-back-and-forth`) pulls it in under the fingers. Letting go after a
+`workspace-back-and-forth`) moves it in along with the fingers. Letting go after a
 third of the way, or with a flick, switches; otherwise it slides back. The
-picture always goes the way the fingers go, whichever workspace is bound to
-that direction. All other swipes act once, at the end.
+next workspace always comes from the right and the previous one from the left:
+bind `workspace-next` to `swipe-left` for a picture that goes with the fingers,
+or to `swipe-right` for one that goes against them. All other swipes act once, at the end.
 
 ## Night light
 

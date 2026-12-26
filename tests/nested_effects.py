@@ -191,7 +191,7 @@ def swipes(t):
     left, middle = 9, 400
     assert t.screenshot("still")(left, middle) == FOCUSED
 
-    # The picture goes where the fingers go: 105 of 350 units, 30% of the width.
+    # The next workspace comes from the right: 105 of 350 units, 30% of the width.
     for _ in range(3):
         swipe(dx=35)
 
@@ -199,11 +199,10 @@ def swipes(t):
         pixel = t.screenshot(name)
         return [x for x in range(1280) if pixel(x, middle) in (FOCUSED, UNFOCUSED)]
 
-    seen = wait("the picture to follow", lambda: (e := edges("tracked")) and 9 + 384 in e and e)
-    # Workspace 2 comes in from the left, though it is the next one.
-    assert active() == 1 and any(300 < x < 384 for x in seen), seen
+    seen = wait("the picture to follow", lambda: (e := edges("tracked")) and 1280 - 384 + 9 in e and e)
+    assert active() == 1 and any(870 < x < 896 for x in seen), seen
     swipe(dx=-35)
-    wait("the picture to follow back", lambda: 9 + 256 in edges("reversed"))
+    wait("the picture to follow back", lambda: 1280 - 256 + 9 in edges("reversed"))
     time.sleep(0.1)
     swipe(dx=0)
     time.sleep(0.1)
@@ -221,6 +220,15 @@ def swipes(t):
         swipe(dx=-35)
     swipe(end=True)
     assert active() == 1 and t.focused() == b["id"]
+    # Bound the other way around, it still does.
+    configure(t, SLOW + "gestures {\n swipe-left fingers=3 { workspace-next; }\n}")
+    for _ in range(3):
+        swipe(dx=-35)
+    wait("the other fingers", lambda: 1280 - 384 + 9 in edges("mirrored"))
+    time.sleep(0.1)
+    swipe(dx=0)
+    swipe(end=True)
+    assert active() == 1
     t.ctl("workspace", 2)
     t.ctl("move-to-workspace", 1)
     t.ctl("workspace", 1)
