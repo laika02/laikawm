@@ -83,17 +83,19 @@ impl CompositorHandler for State {
         {
             tracing::warn!("popup configure: {e}");
         }
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
         if !is_sync_subsurface(surface) {
-            let mut root = surface.clone();
-            while let Some(parent) = get_parent(&root) {
-                root = parent;
-            }
             match self.layer_for(&root) {
                 Some((layer, output)) => self.layer_committed(&layer, &output),
                 None => self.toplevel_committed(&root),
             }
         }
-        self.queue_redraw();
+        if !self.is_out_of_sight(&root) {
+            self.queue_redraw();
+        }
     }
 
     fn destroyed(&mut self, _surface: &WlSurface) {

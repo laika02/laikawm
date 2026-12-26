@@ -52,6 +52,13 @@ pub struct Capture {
     fresh: bool,
 }
 
+impl Capture {
+    /// Whether the client has asked for a frame that is still due.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+}
+
 /// How large a picture of a source is, and the scale it is drawn at.
 #[derive(Clone, Copy, PartialEq)]
 struct Extent {
@@ -197,12 +204,12 @@ impl State {
     /// Completes the captures whose sources have changed. Runs with every
     /// drawn frame.
     pub fn serve_captures(&mut self) {
-        if !self.captures.iter().any(|c| c.waiting.is_some()) {
+        if !self.captures.iter().any(Capture::is_waiting) {
             return;
         }
         let mut captures = std::mem::take(&mut self.captures);
         captures.retain_mut(|capture| {
-            if capture.waiting.is_none() {
+            if !capture.is_waiting() {
                 return true;
             }
             if self.lock.is_active() {

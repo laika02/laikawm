@@ -640,6 +640,16 @@ impl State {
         pointer.frame(self);
     }
 
+    /// Whether a commit to this toplevel cannot change any picture: its
+    /// window is on no screen and nobody waits to capture it. What brings a
+    /// window into sight asks for a frame itself.
+    pub fn is_out_of_sight(&self, surface: &WlSurface) -> bool {
+        let Some(id) = self.window_id(surface) else { return false };
+        !self.windows[&id].visible
+            && self.slide.as_ref().is_none_or(|s| !s.guests.contains(&id))
+            && self.captures.iter().all(|c| !c.is_waiting())
+    }
+
     pub fn window_id(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows
             .iter()
