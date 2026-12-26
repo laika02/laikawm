@@ -124,7 +124,7 @@ impl State {
         }
         pointer.motion(self, None, &MotionEvent { location: start, serial, time });
         pointer.frame(self);
-        self.backend.window().set_cursor(cursor.into());
+        self.backend.window.window().set_cursor(cursor.into());
         self.drag = Some(Drag { window, button, client_initiated, start, kind });
     }
 
@@ -207,7 +207,7 @@ impl State {
 
     fn drag_ended(&mut self) {
         self.drop_preview = None;
-        self.backend.window().set_cursor(CursorIcon::Default.into());
+        self.backend.window.window().set_cursor(CursorIcon::Default.into());
         self.refresh_pointer_focus();
         self.queue_redraw();
     }

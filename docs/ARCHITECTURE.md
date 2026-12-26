@@ -46,6 +46,23 @@ focus on a visible window, drop previews equal to drop results.
 A client may lag behind its tile or refuse the size. Drawing is clipped to
 the tile; `client_size` in IPC shows what the client has really drawn.
 
+## Outputs and workspaces
+
+Workspaces are global. Each is on one output, and each output shows one of
+its own. `Model::settle` restores this after every change. Coordinates are
+global and logical throughout; only `render.rs` converts to an output's own.
+
+When an output is unplugged, its workspaces move to another and remember its
+name (`home`), and `lost` remembers which one was visible. When an output of
+that name appears, they return, unless the user has moved them in between.
+The active workspace stays active in both directions. If no output is left,
+the last one stays in the model as a stand-in, so nothing has to be laid out
+again.
+
+`outputs.rs` keeps model and protocol outputs in step and knows no backend.
+`State::output_elements` lists what one output shows. The nested backend puts
+all outputs in one window; `nested.rs` holds everything specific to it.
+
 ## Floating, zoom and stacking
 
 `Model::placements` lists visible windows bottom to top; drawing and

@@ -6,6 +6,8 @@
 - Mouse placement with preview, floating windows and dialogs, maximize,
   fullscreen.
 - Layer-shell bars, wallpaper and launchers; scratchpad; sticky windows.
+- Several outputs, with workspaces that return after replugging. Simulated in
+  the nested backend.
 - KDL configuration, reloaded on save: bindings, modes, window rules, layout,
   colors, keyboard, startup programs.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.

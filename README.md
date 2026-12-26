@@ -15,6 +15,9 @@ libxkbcommon and wayland. From inside a Wayland session:
 cargo run -p laikawm -- --nested -- alacritty
 ```
 
+`--outputs 2` simulates two screens side by side; `laikactl nested-outputs 1`
+unplugs the second, `laikactl nested-outputs 1 2` plugs it in again.
+
 Your session is untouched: laikawm has its own Wayland and IPC sockets and
 does not change the host's environment or D-Bus.
 
@@ -40,6 +43,9 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+Shift+Minus / Mod+Minus | Hide in / show from the scratchpad |
 | Mod+1..0 | Workspace 1..10 |
 | Mod+Shift+1..0 | Send window to workspace |
+| Mod+Tab | Previously active workspace |
+| Mod+Comma / Mod+Period | Focus the output to the left / right |
+| ... with Shift / Ctrl | Send the window / the workspace there |
 | Mod+Shift+R | Reload the configuration |
 | Mod+Shift+E | Quit |
 

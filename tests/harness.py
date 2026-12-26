@@ -28,7 +28,7 @@ KEY |= {c: 2 + i for i, c in enumerate("1234567890")}
 KEY |= {c: 16 + i for i, c in enumerate("qwertyuiop")}
 KEY |= {c: 30 + i for i, c in enumerate("asdfghjkl")}
 KEY |= {c: 44 + i for i, c in enumerate("zxcvbnm")}
-KEY |= {" ": 57, ".": 52, "down": 108, "up": 103, "-": 12}
+KEY |= {" ": 57, ".": 52, ",": 51, "tab": 15, "down": 108, "up": 103, "-": 12}
 BTN_LEFT, BTN_RIGHT = 0x110, 0x111
 
 
@@ -208,7 +208,7 @@ class Session:
         (directory / "new").write_text(text)
         (directory / "new").rename(directory / name)
 
-    def launch(self):
+    def launch(self, options=()):
         config = self.work / "sway.conf"
         config.write_text(
             "xwayland disable\noutput * resolution 1280x800\n"
@@ -230,7 +230,7 @@ class Session:
         terminal.chmod(0o755)
         self.wm = self.start(
             "laikawm",
-            [self.bins / "laikawm", "--nested", "--", terminal],
+            [self.bins / "laikawm", "--nested", *options, "--", terminal],
             **self.host_env,
             TERMINAL=str(terminal),
         )
@@ -323,7 +323,7 @@ class Gtk:
         self.unread.remove(wanted)
 
 
-def main(doc, scenario, config=None):
+def main(doc, scenario, config=None, options=()):
     if len(sys.argv) not in (2, 4):
         sys.exit(doc)
     bins = pathlib.Path(sys.argv[1]).resolve()
@@ -333,7 +333,7 @@ def main(doc, scenario, config=None):
     for name, text in (config or {}).items():
         session.configure(text, name)
     try:
-        session.launch()
+        session.launch(options)
         scenario(session)
         session.quit()
         print("PASS")

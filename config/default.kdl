@@ -23,6 +23,8 @@ appearance {
 
 focus {
     follows-mouse #false
+    // Whether e.g. focus "left" continues on the output to the left.
+    cross-outputs #true
 }
 
 input {
@@ -86,6 +88,15 @@ binds {
     Mod+Minus { scratchpad-toggle; }
     Mod+Shift+Minus { move-to-scratchpad; }
 
+    // Several outputs. With Shift the window moves, with Ctrl the workspace.
+    Mod+Comma { focus-output "left"; }
+    Mod+Period { focus-output "right"; }
+    Mod+Shift+Comma { move-to-output "left"; }
+    Mod+Shift+Period { move-to-output "right"; }
+    Mod+Ctrl+Comma { move-workspace-to-output "left"; }
+    Mod+Ctrl+Period { move-workspace-to-output "right"; }
+
+    Mod+Tab { workspace-back-and-forth; }
     Mod+1 { workspace 1; }
     Mod+2 { workspace 2; }
     Mod+3 { workspace 3; }

@@ -12,7 +12,7 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
-    utils::{SERIAL_COUNTER, Size},
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 use wm_config::{Action, Bind, Key, Mods};
 use wm_core::Command;
@@ -201,12 +201,12 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let Some(mode) = self.output.current_mode() else {
+        // One unit per physical pixel of the window.
+        let size = self.backend.window.window_size();
+        let at = event.position_transformed((size.w, size.h).into());
+        let Some(location) = self.window_to_global((at.x, at.y).into()) else {
             return;
         };
-        let scale = self.output.current_scale().fractional_scale();
-        let size: Size<f64, _> = mode.size.to_f64().to_logical(scale);
-        let location = event.position_transformed(size.to_i32_ceil());
         let under = self.surface_under(location).filter(|_| self.drag.is_none());
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(self, under, &MotionEvent { location, serial, time: event.time() });
@@ -223,6 +223,21 @@ impl State {
             && !pointer.is_grabbed()
         {
             self.command(Command::Focus { window_id });
+        }
+        if hovered.is_none()
+            && self.settings.current.focus_follows_mouse
+            && self.drag.is_none()
+            && !pointer.is_grabbed()
+        {
+            self.focus_output_at(location);
+        }
+    }
+
+    /// Focuses the output under the pointer, unless it has focus.
+    fn focus_output_at(&mut self, at: Point<f64, Logical>) {
+        let output = self.screen_at(at).map(|s| s.id);
+        if let Some(output_id) = output.filter(|id| *id != self.model.focused_output()) {
+            self.command(Command::FocusOutput { output_id });
         }
     }
 
@@ -244,7 +259,11 @@ impl State {
             return;
         }
         if pressed && !pointer.is_grabbed() {
-            self.focus_layer_at(pointer.current_location());
+            let at = pointer.current_location();
+            self.focus_layer_at(at);
+            if self.window_at(at).is_none() {
+                self.focus_output_at(at);
+            }
         }
         if pressed
             && !pointer.is_grabbed()
@@ -267,10 +286,9 @@ impl State {
 
     /// A click on a layer surface that accepts typing gives it the keyboard;
     /// any other click takes it back.
-    fn focus_layer_at(&mut self, at: smithay::utils::Point<f64, smithay::utils::Logical>) {
-        let (above, below) = self.shown_layers();
-        let hit = self.layer_under(above, at).or_else(|| {
-            self.window_at(at).is_none().then(|| self.layer_under(below, at)).flatten()
+    fn focus_layer_at(&mut self, at: Point<f64, Logical>) {
+        let hit = self.layer_under(true, at).or_else(|| {
+            self.window_at(at).is_none().then(|| self.layer_under(false, at)).flatten()
         });
         let layer = hit.map(|(layer, ..)| layer).filter(|l| l.can_receive_keyboard_focus());
         if self.focused_layer != layer {

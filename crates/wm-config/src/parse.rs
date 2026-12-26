@@ -22,6 +22,7 @@ pub fn base() -> Config {
         border_focused: [1.0; 4],
         border_unfocused: [0.5, 0.5, 0.5, 1.0],
         focus_follows_mouse: false,
+        focus_crosses_outputs: true,
         mod_key: ModKey::Super,
         keyboard: Keyboard {
             layout: String::new(),
@@ -172,6 +173,19 @@ impl Source<'_> {
             "focus" => Action::Command(Command::FocusDirection { direction: only_direction()? }),
             "move" => Action::Command(Command::Move { direction: only_direction()? }),
             "swap" => Action::Command(Command::Swap { direction: only_direction()? }),
+            "focus-output" => {
+                Action::Command(Command::FocusOutputDirection { direction: only_direction()? })
+            }
+            "move-to-output" => {
+                Action::Command(Command::MoveToOutput { direction: only_direction()? })
+            }
+            "move-workspace-to-output" => {
+                Action::Command(Command::MoveWorkspaceToOutput { direction: only_direction()? })
+            }
+            "swap-outputs" => {
+                Action::Command(Command::SwapWithOutput { direction: only_direction()? })
+            }
+            "workspace-back-and-forth" => plain(Command::BackAndForth {})?,
             "resize" => {
                 let args = self.args(node)?;
                 let direction = self.direction(node, args.first().copied())?;
@@ -336,6 +350,7 @@ impl Source<'_> {
                     for n in self.block(node)? {
                         match n.name().value() {
                             "follows-mouse" => config.focus_follows_mouse = self.boolean(n)?,
+                            "cross-outputs" => config.focus_crosses_outputs = self.boolean(n)?,
                             _ => return Err(self.unknown(n, "focus")),
                         }
                     }

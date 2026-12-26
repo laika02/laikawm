@@ -121,6 +121,7 @@ impl State {
         self.events_dirty = true;
         let config = result?;
         self.model.set_params(config.layout);
+        self.model.set_cross_outputs(config.focus_crosses_outputs);
         self.settings.current = config;
         self.settings.resolve_binds();
         self.stop_repeat();

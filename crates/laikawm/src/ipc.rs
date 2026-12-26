@@ -69,6 +69,12 @@ pub fn remove_socket(path: &Path) {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NestedParams {
+    numbers: Vec<u32>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CloseParams {
@@ -112,7 +118,7 @@ fn changes(old: &Value, new: &Value) -> Vec<Value> {
             Some(_) => {}
         }
     }
-    for part in ["workspaces", "output", "mode", "config"] {
+    for part in ["workspaces", "outputs", "mode", "config"] {
         if old[part] != new[part] {
             events.push(json!({ "event": format!("{part}_changed"), part: new[part] }));
         }
@@ -241,6 +247,13 @@ impl State {
                 self.reload_config().map_err(RpcError::failed)?;
                 Ok(json!({ "outcome": "changed" }))
             }
+            // Only the nested backend can simulate plugging in outputs.
+            "nested.set_outputs" => {
+                let params: NestedParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                self.set_nested_outputs(params.numbers).map_err(RpcError::failed)?;
+                Ok(json!({ "outcome": "changed" }))
+            }
             "window.close" => {
                 let params: CloseParams = serde_json::from_value(params)
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
@@ -295,12 +308,31 @@ impl State {
         let workspaces: Vec<_> = self
             .model
             .workspaces()
-            .map(|(id, tree, floating)| {
+            .map(|(id, output, tree, floating)| {
                 let active = id == self.model.active_workspace();
-                json!({ "id": id, "active": active, "tree": tree, "floating": floating.iter().map(|(w, _)| w).collect::<Vec<_>>() })
+                let visible = self.model.outputs().any(|o| o.workspace == id);
+                json!({ "id": id, "output": output, "visible": visible, "active": active, "tree": tree, "floating": floating.iter().map(|(w, _)| w).collect::<Vec<_>>() })
             })
             .collect();
-        let mode = self.output.current_mode().map(|m| json!({ "w": m.size.w, "h": m.size.h }));
+        let model = &self.model;
+        let outputs: Vec<_> = model
+            .outputs()
+            .map(|o| {
+                let output = self.screen(o.id).map(|s| &s.output);
+                let mode = output.and_then(|o| o.current_mode());
+                json!({
+                    "id": o.id,
+                    "name": o.name,
+                    "focused": o.id == model.focused_output(),
+                    "workspace": o.workspace,
+                    // Global logical pixels; `usable` leaves out bars.
+                    "rect": o.rect,
+                    "usable": o.usable,
+                    "mode": mode.map(|m| json!({ "w": m.size.w, "h": m.size.h })),
+                    "scale": output.map(|o| o.current_scale().fractional_scale()),
+                })
+            })
+            .collect();
         json!({
             "revision": self.model.revision(),
             "mode": self.mode,
@@ -308,11 +340,7 @@ impl State {
                 "path": self.settings.path,
                 "error": self.settings.error,
             },
-            "output": {
-                "name": self.output.name(),
-                "mode": mode,
-                "scale": self.output.current_scale().fractional_scale(),
-            },
+            "outputs": outputs,
             "workspaces": workspaces,
             "windows": windows,
         })

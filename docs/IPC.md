@@ -21,7 +21,7 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `system.quit` | | `quit` |
 | `config.reload` | | `reload` |
 | `events.subscribe` | | `subscribe` |
-| `state.get` | | `get [windows\|workspaces\|output]` |
+| `state.get` | | `get [windows\|workspaces\|outputs]` |
 | `window.focus` | `window_id` | `focus-window ID` |
 | `window.focus_direction` | `direction` | `focus DIR` |
 | `window.swap` | `direction` | `swap DIR` |
@@ -41,11 +41,22 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `layout.resize` | `direction`, `amount` | `resize DIR PX` |
 | `layout.split_next` | `axis`: `horizontal`, `vertical` or null | `split AXIS` |
 | `workspace.select` | `workspace` | `workspace N` |
+| `workspace.back_and_forth` | | `back-and-forth` |
+| `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |
+| `workspace.swap_with_output` | `direction` | `swap-outputs DIR` |
+| `window.move_to_output` | `direction` | `move-to-output DIR` |
+| `output.focus` | `output_id` | |
+| `output.focus_direction` | `direction` | `focus-output DIR` |
+| `nested.set_outputs` | `numbers`, e.g. `[1,2]` | `nested-outputs [N...]` |
 
 `direction` is `left`, `right`, `up` or `down`. Commands without a
 `window_id` act on the focused window. `target` is one of
 `{"kind":"edge","window_id":2,"side":"up"}`,
-`{"kind":"swap","window_id":2}` and `{"kind":"workspace","side":"left"}`. Geometry is in global logical pixels.
+`{"kind":"swap","window_id":2}` and `{"kind":"workspace","side":"left"}`, the last with an optional
+`workspace` number of a visible workspace. Geometry is in global logical pixels.
+
+Output ids are not reused: a screen that is plugged in again has a new id but
+the same `name`. `nested.set_outputs` exists for testing in the nested backend.
 
 `outcome` is `changed`; `unchanged` when valid but without effect, such as
 focusing past the last tile; or `requested` for close, which the client may
@@ -70,7 +81,7 @@ refuse.
 |---|---|
 | `window_opened`, `window_changed` | `window`, complete |
 | `window_closed` | `window_id` |
-| `workspaces_changed`, `output_changed` | `workspaces`, `output`, complete |
+| `workspaces_changed`, `outputs_changed` | `workspaces`, `outputs`, complete |
 | `mode_changed` | `mode`, null for the normal one |
 | `config_changed` | `config`: `path` and `error` |
 

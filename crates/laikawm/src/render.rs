@@ -1,18 +1,18 @@
-use anyhow::{Result, anyhow};
+//! What an output shows, as a list of render elements.
+
 use smithay::{
     backend::renderer::{
-        Frame, Renderer,
         element::{
             AsRenderElements, Kind,
-            solid::SolidColorRenderElement,
+            solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::CropRenderElement,
+            utils::{CropRenderElement, Relocate, RelocateRenderElement},
         },
         gles::GlesRenderer,
     },
     desktop::{PopupManager, layer_map_for_output},
     render_elements,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::shell::wlr_layer::Layer,
 };
 use wm_core::Rect;
@@ -20,12 +20,14 @@ use wm_core::Rect;
 use crate::state::{State, toplevel_surface};
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
+/// An element cut to its output and moved to that output's framebuffer place.
+pub type OutputElement = RelocateRenderElement<CropRenderElement<Element>>;
 
 render_elements! {
-    Element<=GlesRenderer>;
+    pub Element<=GlesRenderer>;
     Popup = Surface,
     Window = CropRenderElement<Surface>,
-    Border = SolidColorRenderElement,
+    Solid = SolidColorRenderElement,
 }
 
 /// Top, bottom, left and right strips of width `b` just inside `tile`.
@@ -41,29 +43,46 @@ fn border_strips(tile: Rect, b: i32) -> [Rect; 4] {
 }
 
 impl State {
-    /// Draws one frame. Returns false if nothing had changed on screen.
-    pub fn render(&mut self) -> Result<bool> {
-        let scale = Scale::from(self.output.current_scale().fractional_scale());
+    /// Everything visible on a screen, front to back, clipped to it and
+    /// shifted by `offset`.
+    pub fn output_elements(
+        &mut self,
+        index: usize,
+        offset: Point<i32, Physical>,
+    ) -> Vec<OutputElement> {
+        let screen = &self.screens[index];
+        let scale = Scale::from(screen.output.current_scale().fractional_scale());
+        let corner = screen.output.current_location();
+        let mode = screen.output.current_mode().map(|m| m.size).unwrap_or_default();
+        let (above, below) = self.shown_layers(screen.id);
+        let stack = self.stack_on(screen);
         let focused = self.model.focused();
         let style = &self.settings.current;
-        let (above, below) = self.shown_layers();
-        let map = layer_map_for_output(&self.output);
-        let renderer = self.backend.renderer();
-        let mut draw_layers = |layers: &[Layer], out: &mut Vec<Element>| {
+        let map = layer_map_for_output(&screen.output);
+        let renderer = self.backend.window.renderer();
+        let physical = |at: Point<i32, Logical>| -> Point<i32, Physical> {
+            (at - corner).to_physical_precise_round(scale)
+        };
+        let solid = |buffer: &SolidColorBuffer, r: Rect, alpha| {
+            let at = physical((r.x, r.y).into());
+            let kind = Kind::Unspecified;
+            Element::from(SolidColorRenderElement::from_buffer(buffer, at, scale, alpha, kind))
+        };
+        let mut draw_layers = |layers: &[Layer]| {
+            let mut out: Vec<Element> = Vec::new();
             for layer in layers.iter().flat_map(|l| map.layers_on(*l).rev()) {
                 let Some(geometry) = map.layer_geometry(layer) else { continue };
                 let at = geometry.loc.to_physical_precise_round(scale);
                 out.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
             }
+            out
         };
-        let (mut overlay, mut underlay) = (Vec::new(), Vec::new());
-        draw_layers(above, &mut overlay);
-        draw_layers(below, &mut underlay);
+        let mut overlay = draw_layers(above);
+        let mut underlay = draw_layers(below);
 
-        // Front to back.
         let mut popups: Vec<Element> = Vec::new();
         let mut tiles: Vec<Element> = Vec::new();
-        for id in self.stack.iter().rev() {
+        for id in stack.iter().rev() {
             let Some(mapped) = self.windows.get_mut(id) else {
                 continue;
             };
@@ -77,7 +96,7 @@ impl State {
                 popups.extend(render_elements_from_surface_tree::<_, Element>(
                     renderer,
                     popup.wl_surface(),
-                    at.to_physical_precise_round::<_, i32>(scale),
+                    physical(at),
                     scale,
                     1.0,
                     Kind::Unspecified,
@@ -88,12 +107,12 @@ impl State {
             // never let them paint over a neighbour.
             let c = mapped.content();
             let clip: Rectangle<i32, Physical> =
-                Rectangle::<i32, Logical>::new((c.x, c.y).into(), (c.w, c.h).into())
+                Rectangle::<i32, Logical>::new(Point::from((c.x, c.y)) - corner, (c.w, c.h).into())
                     .to_physical_precise_round(scale);
             let elements: Vec<Surface> = render_elements_from_surface_tree(
                 renderer,
                 &surface,
-                origin.to_physical_precise_round::<_, i32>(scale),
+                physical(origin),
                 scale,
                 1.0,
                 Kind::Unspecified,
@@ -110,62 +129,23 @@ impl State {
             }
             let color =
                 if focused == Some(*id) { style.border_focused } else { style.border_unfocused };
-            for (buffer, strip) in
-                mapped.border.iter_mut().zip(border_strips(mapped.rect, mapped.border_width))
-            {
+            let strips = border_strips(mapped.rect, mapped.border_width);
+            for (buffer, strip) in mapped.border.iter_mut().zip(strips) {
                 buffer.update(Size::from((strip.w, strip.h)), color);
-                let at: Point<i32, Logical> = (strip.x, strip.y).into();
-                tiles.push(Element::from(SolidColorRenderElement::from_buffer(
-                    buffer,
-                    at.to_physical_precise_round::<_, i32>(scale),
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                )));
+                tiles.push(solid(buffer, strip, 1.0));
             }
         }
         if let Some(r) = self.drop_preview {
             self.preview_buffer.update(Size::from((r.w, r.h)), style.border_focused);
-            let at: Point<i32, Logical> = (r.x, r.y).into();
-            popups.push(Element::from(SolidColorRenderElement::from_buffer(
-                &self.preview_buffer,
-                at.to_physical_precise_round::<_, i32>(scale),
-                scale,
-                0.35,
-                Kind::Unspecified,
-            )));
+            popups.push(solid(&self.preview_buffer, r, 0.35));
         }
         popups.append(&mut overlay);
         popups.append(&mut tiles);
         popups.append(&mut underlay);
-
-        // The buffer age can only be queried while the EGL surface is current,
-        // and importing client buffers above made the context current without
-        // it. Beginning an empty frame binds the surface again.
-        {
-            let size = self.backend.window_size();
-            let (renderer, mut framebuffer) =
-                self.backend.bind().map_err(|e| anyhow!("bind: {e}"))?;
-            // Nothing was drawn, so there is nothing to wait for.
-            let _sync = renderer
-                .render(&mut framebuffer, size, Transform::Normal)
-                .and_then(|frame| frame.finish())
-                .map_err(|e| anyhow!("begin frame: {e}"))?;
-        }
-        let age = self.backend.buffer_age().unwrap_or(0);
-        let damage = {
-            let (renderer, mut framebuffer) =
-                self.backend.bind().map_err(|e| anyhow!("bind: {e}"))?;
-            self.damage_tracker
-                .render_output(renderer, &mut framebuffer, age, &popups, style.background)
-                .map_err(|e| anyhow!("draw: {e}"))?
-                .damage
-                .cloned()
-        };
-        let Some(damage) = damage else {
-            return Ok(false);
-        };
-        self.backend.submit(Some(&damage)).map_err(|e| anyhow!("submit: {e}"))?;
-        Ok(true)
+        popups
+            .into_iter()
+            .filter_map(|e| CropRenderElement::from_element(e, scale, Rectangle::from_size(mode)))
+            .map(|e| RelocateRenderElement::from_element(e, offset, Relocate::Relative))
+            .collect()
     }
 }

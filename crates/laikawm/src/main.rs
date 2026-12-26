@@ -7,6 +7,7 @@ mod input;
 mod ipc;
 mod layers;
 mod nested;
+mod outputs;
 mod render;
 mod state;
 
@@ -21,9 +22,10 @@ use wm_config::ModKey;
 use crate::{config::Settings, state::State};
 
 const USAGE: &str = "\
-Usage: laikawm --nested [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
+Usage: laikawm --nested [--outputs N] [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
 
   --nested   run as a window inside the current Wayland session
+  --outputs  simulate this many outputs side by side (default 1)
   --config   configuration file (default ~/.config/laikawm/config.kdl)
   --mod      what Mod means in key bindings (default alt when nested,
              because the host compositor normally keeps super for itself)
@@ -32,6 +34,7 @@ Usage: laikawm --nested [--config FILE] [--mod alt|super] [-- COMMAND [ARGS...]]
 Log level: RUST_LOG (default info).";
 
 struct Options {
+    outputs: u32,
     config: Option<PathBuf>,
     mod_key: ModKey,
     command: Vec<String>,
@@ -39,8 +42,12 @@ struct Options {
 
 fn parse_args() -> Result<Option<Options>> {
     let mut args = std::env::args().skip(1);
-    let mut options =
-        Options { config: wm_config::default_path(), mod_key: ModKey::Alt, command: Vec::new() };
+    let mut options = Options {
+        outputs: 1,
+        config: wm_config::default_path(),
+        mod_key: ModKey::Alt,
+        command: Vec::new(),
+    };
     let mut nested = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -52,6 +59,12 @@ fn parse_args() -> Result<Option<Options>> {
                     bail!("{} does not exist", path.display());
                 }
                 options.config = Some(path);
+            }
+            "--outputs" => {
+                let number = args.next().and_then(|n| n.parse().ok());
+                options.outputs = number
+                    .filter(|n| (1..=nested::MAX_OUTPUTS).contains(n))
+                    .with_context(|| format!("--outputs needs 1 to {}", nested::MAX_OUTPUTS))?;
             }
             "--mod" => {
                 options.mod_key = match args.next().as_deref() {
@@ -85,7 +98,7 @@ fn main() -> Result<()> {
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new().context("event loop")?;
     let display: Display<State> = Display::new().context("wayland display")?;
-    let backend = nested::init(&event_loop.handle())?;
+    let backend = nested::init(&event_loop.handle(), options.outputs)?;
     let settings = Settings::new(options.config, Some(options.mod_key));
     let mut state = State::new(&event_loop, display, backend, settings)?;
     state.watch_config();

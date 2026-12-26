@@ -171,7 +171,7 @@ def events(t):
 
     for i in range(400):
         t.ctl("workspace", 1 + i % 2)
-    e.expect("workspaces_changed", lambda x: e.lines.empty())
+    e.expect("outputs_changed", lambda x: e.lines.empty())
     stuck.settimeout(5)
     received = 0
     while chunk := stuck.recv(1 << 20):

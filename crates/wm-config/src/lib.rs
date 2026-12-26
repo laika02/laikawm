@@ -81,6 +81,7 @@ pub struct Config {
     pub border_focused: Color,
     pub border_unfocused: Color,
     pub focus_follows_mouse: bool,
+    pub focus_crosses_outputs: bool,
     pub mod_key: ModKey,
     pub keyboard: Keyboard,
     pub startup: Vec<Vec<String>>,

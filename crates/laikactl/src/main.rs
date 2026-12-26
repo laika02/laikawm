@@ -12,7 +12,7 @@ const USAGE: &str = "\
 Usage: laikactl [--socket PATH] COMMAND
 
   version                      compositor and protocol version
-  get [state|windows|workspaces|output]
+  get [state|windows|workspaces|outputs]
   focus left|right|up|down     focus the neighbouring tile
   focus-window ID
   swap DIRECTION               exchange places with the neighbour
@@ -34,6 +34,12 @@ Usage: laikactl [--socket PATH] COMMAND
   reload                       reload the configuration
   config validate [FILE]       check a file without a running laikawm
   config default               print the built-in configuration
+  back-and-forth               go to the previously active workspace
+  focus-output DIR             left, right, up or down
+  move-to-output DIR           send the focused window there
+  workspace-to-output DIR      send the active workspace there
+  swap-outputs DIR             exchange the two visible workspaces
+  nested-outputs [N...]        connect exactly these simulated outputs
   quit                         stop the compositor
   raw METHOD [PARAMS_JSON]
 
@@ -49,7 +55,7 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
     let (method, params) = match args {
         ["version"] => ("system.version", json!({})),
         ["get"] | ["get", "state"] => ("state.get", json!({})),
-        ["get", field @ ("windows" | "workspaces" | "output")] => {
+        ["get", field @ ("windows" | "workspaces" | "outputs")] => {
             return Ok(("state.get".into(), json!({}), Some(field.to_string())));
         }
         ["focus", d] => ("window.focus_direction", json!({ "direction": d })),
@@ -62,6 +68,15 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["resize", d, px] => ("layout.resize", json!({ "direction": d, "amount": number(px)? })),
         ["split", "none"] => ("layout.split_next", json!({ "axis": null })),
         ["split", axis] => ("layout.split_next", json!({ "axis": axis })),
+        ["back-and-forth"] => ("workspace.back_and_forth", json!({})),
+        ["focus-output", d] => ("output.focus_direction", json!({ "direction": d })),
+        ["move-to-output", d] => ("window.move_to_output", json!({ "direction": d })),
+        ["workspace-to-output", d] => ("workspace.move_to_output", json!({ "direction": d })),
+        ["swap-outputs", d] => ("workspace.swap_with_output", json!({ "direction": d })),
+        ["nested-outputs", numbers @ ..] => {
+            let numbers = numbers.iter().map(|n| number(n)).collect::<Result<Vec<_>>>()?;
+            ("nested.set_outputs", json!({ "numbers": numbers }))
+        }
         ["workspace", n] => ("workspace.select", json!({ "workspace": number(n)? })),
         ["float"] => ("window.toggle_floating", json!({})),
         ["sticky"] => ("window.toggle_sticky", json!({})),

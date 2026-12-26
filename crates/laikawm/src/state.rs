@@ -15,16 +15,11 @@ use smithay::{
     backend::{
         egl::EGLDevice,
         renderer::{
-            ImportDma, damage::OutputDamageTracker, element::solid::SolidColorBuffer,
-            utils::with_renderer_surface_state,
+            ImportDma, element::solid::SolidColorBuffer, utils::with_renderer_surface_state,
         },
     },
-    desktop::{
-        LayerSurface, PopupManager, Window, WindowSurfaceType, layer_map_for_output,
-        space::SpaceElement,
-    },
+    desktop::{LayerSurface, PopupManager, Window, WindowSurfaceType},
     input::{Seat, SeatState, keyboard::Keycode, pointer::MotionEvent},
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
@@ -39,12 +34,12 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform},
+    utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState, send_surface_state, with_states},
+        compositor::{CompositorClientState, CompositorState, with_states},
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
-        fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
+        fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
@@ -60,15 +55,19 @@ use smithay::{
     },
 };
 use wm_config::RuleEffect;
-use wm_core::{Command, CommandError, Direction, Model, Outcome, Rect, WindowId, WindowKind, Zoom};
+use wm_core::{
+    Command, CommandError, Direction, Model, Outcome, OutputId, Rect, WindowId, WindowKind, Zoom,
+};
 
-use crate::{config::Settings, drag::Drag, ipc::Published, nested::Backend};
+use crate::{config::Settings, drag::Drag, ipc::Published, nested::Nested, outputs::Screen};
 
 pub struct MappedWindow {
     pub window: Window,
     /// Outer rectangle including the border. Kept while hidden.
     pub rect: Rect,
     pub kind: WindowKind,
+    /// The output of its workspace. It may reach over to others.
+    pub output: OutputId,
     /// Drawn inside `rect`.
     pub border_width: i32,
     /// Edges that stay put if a floating client picks its own size.
@@ -120,9 +119,8 @@ pub struct State {
     pub preview_buffer: SolidColorBuffer,
     children: Vec<Child>,
 
-    pub backend: Backend,
-    pub output: Output,
-    pub damage_tracker: OutputDamageTracker,
+    pub backend: Nested,
+    pub screens: Vec<Screen>,
     redraw_queued: bool,
     pub frame_timer_armed: bool,
 
@@ -156,27 +154,15 @@ impl State {
     pub fn new(
         event_loop: &EventLoop<'static, State>,
         display: Display<State>,
-        mut backend: Backend,
+        mut backend: Nested,
         settings: Settings,
     ) -> Result<Self> {
         let dh = display.handle();
         let handle = event_loop.handle();
 
-        let output = Output::new(
-            "NESTED-1".into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "laikawm".into(),
-                model: "nested".into(),
-                serial_number: "Unknown".into(),
-            },
-        );
-        output.create_global::<State>(&dh);
-
         let mut dmabuf_state = DmabufState::new();
-        let formats = backend.renderer().dmabuf_formats();
-        let node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        let formats = backend.window.renderer().dmabuf_formats();
+        let node = EGLDevice::device_for_display(backend.window.renderer().egl_context().display())
             .ok()
             .and_then(|device| device.try_get_render_node().ok().flatten());
         // Mesa clients need the render node from v4 feedback; with plain v3
@@ -235,14 +221,13 @@ impl State {
             .map_err(|e| anyhow!("wayland display source: {e}"))?;
         let ipc_path = crate::ipc::listen(&handle, &socket_name)?;
 
-        let damage_tracker = OutputDamageTracker::from_output(&output);
         let mut state = Self {
             start: Instant::now(),
             loop_handle: handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
             ipc_path,
-            model: Model::new(Rect::new(0, 0, 1, 1), settings.current.layout),
+            model: Model::new(settings.current.layout),
             windows: HashMap::new(),
             stack: Vec::new(),
             focused_layer: None,
@@ -252,8 +237,7 @@ impl State {
             preview_buffer: SolidColorBuffer::default(),
             children: Vec::new(),
             backend,
-            output,
-            damage_tracker,
+            screens: Vec::new(),
             redraw_queued: false,
             frame_timer_armed: false,
             settings,
@@ -276,7 +260,8 @@ impl State {
             seat,
             display_handle: dh,
         };
-        state.output_resized();
+        state.model.set_cross_outputs(state.settings.current.focus_crosses_outputs);
+        state.arrange_nested_outputs();
         Ok(state)
     }
 
@@ -307,12 +292,8 @@ impl State {
             let place = placements.iter().find(|p| p.window_id == *id);
             if let Some(place) = place {
                 (mapped.rect, mapped.kind) = (place.rect, place.kind);
+                mapped.output = place.output_id;
                 mapped.border_width = border_for(place.kind, border);
-                let c = mapped.content();
-                let overlap = Rectangle::from_size((c.w, c.h).into());
-                mapped.window.output_enter(&self.output, overlap);
-            } else if mapped.visible {
-                mapped.window.output_leave(&self.output);
             }
             mapped.visible = place.is_some();
             mapped.window.set_activated(focused == Some(*id));
@@ -322,6 +303,8 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+
+        self.update_window_outputs();
 
         // A tile may be carried to another workspace; nothing else survives
         // its window going out of sight.
@@ -451,6 +434,7 @@ impl State {
             window,
             rect: Rect::default(),
             kind: WindowKind::Tiled,
+            output: self.model.focused_output(),
             border_width: 0,
             anchor: Vec::new(),
             visible: false,
@@ -524,15 +508,6 @@ impl State {
         Some(mapped)
     }
 
-    /// Sends the scale to a surface; clients then draw at native resolution.
-    pub fn announce_scale(&self, surface: &WlSurface) {
-        let scale = self.output.current_scale();
-        with_states(surface, |data| {
-            send_surface_state(surface, data, scale.integer_scale(), Transform::Normal);
-            with_fractional_scale(data, |f| f.set_preferred_scale(scale.fractional_scale()));
-        });
-    }
-
     /// The surface under a point, with that surface's global position.
     pub fn surface_under(
         &self,
@@ -544,17 +519,17 @@ impl State {
                 .surface_under(pos - origin.to_f64(), kind)
                 .map(|(surface, offset)| (surface, (offset + origin).to_f64()))
         };
-        let (above, below) = self.shown_layers();
-        let layer = |layers| self.layer_under(layers, pos).map(|(_, surface, at)| (surface, at));
+        let stack = self.stack_on(self.screen_at(pos)?);
+        let layer = |above| self.layer_under(above, pos).map(|(_, surface, at)| (surface, at));
         // Popups may reach over neighbouring windows, so they come first.
-        let top_down = || self.stack.iter().rev().filter_map(|id| self.windows.get(id));
+        let top_down = || stack.iter().rev().filter_map(|id| self.windows.get(id));
         if let Some(found) =
-            top_down().find_map(|m| hit(m, WindowSurfaceType::POPUP)).or_else(|| layer(above))
+            top_down().find_map(|m| hit(m, WindowSurfaceType::POPUP)).or_else(|| layer(true))
         {
             return Some(found);
         }
         let Some(mapped) = top_down().find(|m| m.rect.contains(pos.x, pos.y)) else {
-            return layer(below);
+            return layer(false);
         };
         if !mapped.content().contains(pos.x, pos.y) {
             return None;
@@ -568,46 +543,21 @@ impl State {
 
     /// The window under a point, unless a bar or launcher covers it.
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<WindowId> {
-        if self.layer_under(self.shown_layers().0, pos).is_some() {
+        if self.layer_under(true, pos).is_some() {
             return None;
         }
         let hit =
             |id: &&WindowId| self.windows.get(id).is_some_and(|m| m.rect.contains(pos.x, pos.y));
-        self.stack.iter().rev().find(hit).copied()
+        self.stack_on(self.screen_at(pos)?).iter().rev().find(hit).copied()
     }
 
-    // --- output and frames -------------------------------------------------
-
-    pub fn output_resized(&mut self) {
-        let size = self.backend.window_size();
-        let scale = self.backend.scale_factor();
-        let mode = Mode { size, refresh: 60_000 };
-        self.output.change_current_state(
-            Some(mode),
-            Some(Transform::Flipped180),
-            Some(Scale::Fractional(scale)),
-            Some((0, 0).into()),
-        );
-        self.output.set_preferred(mode);
-        let logical = size.to_f64().to_logical(scale).to_i32_floor::<i32>();
-        self.model.set_area(Rect::new(0, 0, logical.w.max(1), logical.h.max(1)));
-        layer_map_for_output(&self.output).arrange();
-        for mapped in self.windows.values() {
-            mapped.window.with_surfaces(|surface, data| {
-                let scale = self.output.current_scale();
-                send_surface_state(surface, data, scale.integer_scale(), Transform::Normal);
-                with_fractional_scale(data, |f| f.set_preferred_scale(scale.fractional_scale()));
-            });
-        }
-        self.layers_changed();
-        self.sync();
-    }
+    // --- frames ------------------------------------------------------------
 
     /// Requests one frame. Nothing is drawn while nothing asks for it.
     pub fn queue_redraw(&mut self) {
         if !self.redraw_queued {
             self.redraw_queued = true;
-            self.backend.window().request_redraw();
+            self.backend.window.window().request_redraw();
         }
     }
 
@@ -630,22 +580,6 @@ impl State {
             Err(e) => tracing::error!("render failed: {e:#}"),
         }
         self.popups.cleanup();
-    }
-
-    fn send_frames(&self) {
-        let now = self.start.elapsed();
-        let (above, below) = self.shown_layers();
-        let map = layer_map_for_output(&self.output);
-        for layer in above.iter().chain(below).flat_map(|l| map.layers_on(*l)) {
-            layer.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
-                Some(self.output.clone())
-            });
-        }
-        for mapped in self.windows.values().filter(|m| m.visible) {
-            mapped.window.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
-                Some(self.output.clone())
-            });
-        }
     }
 
     // --- child processes ---------------------------------------------------

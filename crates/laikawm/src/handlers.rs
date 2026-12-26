@@ -87,7 +87,7 @@ impl CompositorHandler for State {
                 root = parent;
             }
             match self.layer_for(&root) {
-                Some(layer) => self.layer_committed(&layer),
+                Some((layer, output)) => self.layer_committed(&layer, &output),
                 None => self.toplevel_committed(&root),
             }
         }
@@ -279,7 +279,7 @@ impl SeatHandler for State {
         }
         // The host draws the cursor. Client-supplied cursor surfaces are not
         // forwarded yet and show as the default arrow.
-        let window = self.backend.window();
+        let window = self.backend.window.window();
         window.set_cursor_visible(!matches!(image, CursorImageStatus::Hidden));
         let icon = match image {
             CursorImageStatus::Named(icon) => icon,
@@ -301,7 +301,7 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        match self.backend.renderer().import_dmabuf(&dmabuf, None) {
+        match self.backend.window.renderer().import_dmabuf(&dmabuf, None) {
             Ok(_) => {
                 let _ = notifier.successful::<State>();
             }

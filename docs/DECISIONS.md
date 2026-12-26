@@ -64,6 +64,17 @@ state they know and the current one. No code path can forget to send an event,
 and intermediate states never leak. The cost is one snapshot per change, only
 while someone is subscribed.
 
+## ADR-11: The active workspace survives hotplug
+
+Unplugging the focused output brings its visible workspace up on the
+remaining one, instead of leaving the user in front of something else. The
+same holds when plugging in.
+
+## ADR-12: A floating window belongs to one output
+
+The one its middle is on. It is drawn wherever it reaches, except over a
+fullscreen window on another output.
+
 ## Open
 
 - **License:** the owner's decision. Dependencies are all permissive.
