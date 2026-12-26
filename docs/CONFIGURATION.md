@@ -54,6 +54,7 @@ file with a mistake leaves the old colors; `laikactl config validate` finds it.
 | `animations` | See below |
 | `night-light` | `temperature` (1000-10000 K), `from "20:30"` and `to "07:00"` for a schedule |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
+| `workspaces` | `fresh-at-end`: where `workspace-next` and `workspace-previous` would wrap around, they first stop at a new workspace, numbered above all others. From one without windows, not counting sticky ones, they wrap. Off by default |
 | `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }`; `touchpad` and `mouse`: `natural-scroll`, `middle-emulation`, `left-handed`, `accel-speed`, `accel-profile`; `touchpad` also `tap`, `tap-drag`, `disable-while-typing` |
 | `output "NAME"` | `mode "1920x1080@60"`, `scale`, `position X Y`, `rotation` (0, 90, 180, 270), `vrr`, `enabled`. The name is the connector or `"make model serial"` |
 | `cursor` | `theme`, `size` |

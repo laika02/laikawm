@@ -171,6 +171,7 @@ pub struct Config {
     pub tab_inactive: Color,
     pub focus_follows_mouse: bool,
     pub focus_crosses_outputs: bool,
+    pub fresh_workspace_at_end: bool,
     pub mod_key: ModKey,
     pub keyboard: Keyboard,
     pub touchpad: Pointer,

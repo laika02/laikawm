@@ -22,6 +22,8 @@
   direction now stays with its window, and directional focus returns to the
   neighbour used last.
 - `quit confirm=#true` asks first.
+- `workspaces { fresh-at-end #true; }`: the next and previous workspace stop
+  once at a new one before wrapping around.
 - `window-rule { keep-centered #true; }`: a floating window that changes its own
   size keeps its centre where it is.
 - `window-rule { floating-border 0; }`: another border width while a window floats.

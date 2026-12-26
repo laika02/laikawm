@@ -251,6 +251,84 @@ fn next_and_previous_workspace_wrap_around() {
     assert_eq!(go(Command::PreviousWorkspace {}), 9);
 }
 
+/// A window on each of `used`, the first of them shown, and stopping at a fresh
+/// workspace turned on.
+fn with_fresh_at_end(used: &[u32]) -> Model {
+    let mut m = model();
+    m.set_fresh_at_end(true);
+    for n in used {
+        select(&mut m, *n);
+        m.add_window();
+    }
+    select(&mut m, used[0]);
+    m
+}
+
+fn go(m: &mut Model, command: Command, times: usize) -> Vec<u32> {
+    let step = |_| {
+        m.apply(&command).unwrap();
+        m.active_workspace().0
+    };
+    (0..times).map(step).collect()
+}
+
+fn numbers(m: &Model) -> Vec<u32> {
+    m.workspaces().map(|(id, ..)| id.0).collect()
+}
+
+#[test]
+fn a_fresh_workspace_comes_before_wrapping_around() {
+    let mut m = with_fresh_at_end(&[1, 2]);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 6), [2, 3, 1, 2, 3, 1]);
+    assert_eq!(numbers(&m), [1, 2], "none is left behind");
+    assert_eq!(go(&mut m, Command::PreviousWorkspace {}, 6), [3, 2, 1, 3, 2, 1]);
+    assert_eq!(numbers(&m), [1, 2]);
+
+    // Above all others, whatever is missing in between.
+    let mut m = with_fresh_at_end(&[2, 5]);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 3), [5, 6, 2]);
+    assert_eq!(go(&mut m, Command::PreviousWorkspace {}, 3), [6, 5, 2]);
+
+    m.set_fresh_at_end(false);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 2), [5, 2]);
+    assert_eq!(go(&mut m, Command::PreviousWorkspace {}, 2), [5, 2]);
+}
+
+#[test]
+fn a_single_workspace_leads_to_a_fresh_one_only_if_used() {
+    for command in [Command::NextWorkspace {}, Command::PreviousWorkspace {}] {
+        let mut m = with_fresh_at_end(&[1]);
+        assert_eq!(go(&mut m, command.clone(), 3), [2, 1, 2]);
+
+        let mut m = model();
+        m.set_fresh_at_end(true);
+        assert_eq!(m.apply(&command).unwrap(), Outcome::Unchanged);
+        assert_eq!(numbers(&m), [1]);
+    }
+}
+
+#[test]
+fn a_window_keeps_the_fresh_workspace() {
+    let mut m = with_fresh_at_end(&[1, 2]);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 2), [2, 3]);
+    m.add_window();
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 5), [4, 1, 2, 3, 4]);
+    assert_eq!(numbers(&m), [1, 2, 3, 4]);
+}
+
+#[test]
+fn sticky_windows_do_not_use_a_workspace() {
+    let mut m = with_fresh_at_end(&[1, 2]);
+    let id = m.add_floating(100, 100, None);
+    m.set_sticky(id, true);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 6), [2, 3, 1, 2, 3, 1]);
+    assert_eq!(go(&mut m, Command::PreviousWorkspace {}, 4), [3, 2, 1, 3]);
+    assert_eq!(m.workspace_of(id), Some(WorkspaceId(3)), "it comes along");
+    // Once it stays there, it counts.
+    m.set_sticky(id, false);
+    assert_eq!(go(&mut m, Command::NextWorkspace {}, 2), [4, 1]);
+}
+
 #[test]
 fn set_floating_is_idempotent() {
     let mut m = model();
@@ -1015,9 +1093,10 @@ const SCREENS: [(&str, Rect); 3] = [
 
 proptest! {
     #[test]
-    fn invariants_hold(manual in any::<bool>(), ops in proptest::collection::vec(op(), 1..60)) {
+    fn invariants_hold(manual in any::<bool>(), fresh in any::<bool>(), ops in proptest::collection::vec(op(), 1..60)) {
         let params = LayoutParams { gap_inner: 2, gap_outer: 4, split_ratio: 0.5, manual };
         let mut m = Model::new(params);
+        m.set_fresh_at_end(fresh);
         m.add_output(SCREENS[0].0, SCREENS[0].1);
         let mut open: Vec<WindowId> = Vec::new();
         for op in ops {

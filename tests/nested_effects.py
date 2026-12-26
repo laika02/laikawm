@@ -289,6 +289,52 @@ def swipes(t):
     t.settled(2)
     step("swipes carry the workspace along, back, and over")
 
+    # Where it would wrap around, a fresh workspace comes first.
+    numbers = lambda: sorted(w["id"] for w in t.state()["workspaces"])
+    configure(t, SLOW + """workspaces { fresh-at-end #true; }
+    gestures {
+        swipe-right fingers=3 { workspace-next; }
+        swipe-left fingers=3 { workspace-previous; }
+    }""")
+    time.sleep(1.8)
+    assert active() == 1 and numbers() == [1], numbers()
+    still = edges("before the fresh one")
+    for way in (1, -1):
+        # The next one comes from the right and pushes these to the left, the
+        # previous one the other way. Nothing is on it.
+        pushed = [x - way * 384 for x in still if 0 <= x - way * 384 < 1280]
+        # A window that loses focus on the way keeps its border's place.
+        beside = lambda e: len(e) == len(pushed) and all(abs(a - b) < 12 for a, b in zip(e, pushed))
+        for _ in range(4):
+            swipe(dx=35 * way)
+        wait("the fresh workspace", lambda: beside(edges("fresh")))
+        assert active() == 1 and numbers() == [1], "only once let go"
+        # Taken back.
+        for _ in range(3):
+            swipe(dx=-35 * way)
+        time.sleep(0.1)
+        swipe(dx=0)
+        time.sleep(0.1)
+        swipe(end=True)
+        wait("return", lambda: edges("taken back") == still, 3)
+        assert active() == 1 and numbers() == [1], numbers()
+        # Over to it, and on around to the first, which comes from the same side.
+        for _ in range(5):
+            swipe(dx=35 * way)
+        swipe(end=True)
+        assert active() == 2 and numbers() == [1, 2], numbers()
+        wait("an empty screen", lambda: not edges("empty"), 3)
+        for _ in range(4):
+            swipe(dx=35 * way)
+        back = [x + way * 896 for x in still if 0 <= x + way * 896 < 1280]
+        wait("the first again", lambda: (e := edges("around")) and len(e) == len(back)
+             and all(abs(a - b) < 12 for a, b in zip(e, back)))
+        swipe(dx=35 * way)
+        swipe(end=True)
+        assert active() == 1 and numbers() == [1], numbers()
+        wait("arrival", lambda: edges("around again") == still, 3)
+    step("a swipe past the end leads to a fresh workspace, and leaves none behind")
+
 
 def sticky(t):
     """One stays in front of the workspaces sliding past."""

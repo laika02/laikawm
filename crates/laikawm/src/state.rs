@@ -555,6 +555,7 @@ impl State {
             display_handle: dh,
         };
         state.model.set_cross_outputs(state.settings.current.focus_crosses_outputs);
+        state.model.set_fresh_at_end(state.settings.current.fresh_workspace_at_end);
         if state.backend.is_native() {
             state.scan_outputs();
             state.center_pointer();

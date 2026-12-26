@@ -424,6 +424,8 @@ pub struct Model {
     recent: Vec<WorkspaceId>,
     /// Whether directional focus continues on the next output.
     cross_outputs: bool,
+    /// Whether going past the last workspace leads to a new one first.
+    fresh_at_end: bool,
     /// Chosen split directions of windows, kept until changed.
     splits: BTreeMap<WindowId, Axis>,
     /// Last floating geometry of windows that are now tiled.
@@ -456,6 +458,7 @@ impl Model {
             workspaces: BTreeMap::from([(workspace, Workspace::on(id))]),
             recent: vec![workspace],
             cross_outputs: true,
+            fresh_at_end: false,
             splits: BTreeMap::new(),
             remembered: BTreeMap::new(),
             scratchpad: Vec::new(),
@@ -704,6 +707,12 @@ impl Model {
     /// Whether directional focus continues on the next output.
     pub fn set_cross_outputs(&mut self, cross: bool) {
         self.cross_outputs = cross;
+    }
+
+    /// Whether next and previous stop at a new workspace before wrapping
+    /// around.
+    pub fn set_fresh_at_end(&mut self, fresh: bool) {
+        self.fresh_at_end = fresh;
     }
 
     /// Puts a workspace on another output without showing it there.
@@ -1518,12 +1527,16 @@ impl Model {
     fn select_beside(&mut self, next: bool) -> Result<bool, CommandError> {
         let active = self.active_workspace();
         let ids = || self.workspaces.keys().copied();
-        let target = if next {
-            ids().filter(|w| *w > active).min().or(ids().min())
+        let (beside, around) = if next {
+            (ids().filter(|w| *w > active).min(), ids().min())
         } else {
-            ids().filter(|w| *w < active).max().or(ids().max())
+            (ids().filter(|w| *w < active).max(), ids().max())
         };
-        self.select(target.unwrap_or(active))
+        // Sticky windows come along, so they would make any workspace look used.
+        let used = || self.current().history.iter().any(|id| !self.sticky.contains(id));
+        let fresh = || ids().max()?.0.checked_add(1).map(WorkspaceId);
+        let end = if self.fresh_at_end && used() { fresh().or(around) } else { around };
+        self.select(beside.or(end).unwrap_or(active))
     }
 
     /// Makes a floating window sticky or not.

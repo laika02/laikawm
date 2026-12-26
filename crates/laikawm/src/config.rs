@@ -127,6 +127,7 @@ impl State {
         let config = result?;
         self.model.set_params(config.layout);
         self.model.set_cross_outputs(config.focus_crosses_outputs);
+        self.model.set_fresh_at_end(config.fresh_workspace_at_end);
         let old = std::mem::replace(&mut self.settings.current, config);
         self.settings.resolve_binds();
         let new = &self.settings.current;

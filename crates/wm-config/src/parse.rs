@@ -58,6 +58,7 @@ pub fn base() -> Config {
         tab_inactive: [0.5, 0.5, 0.5, 1.0],
         focus_follows_mouse: false,
         focus_crosses_outputs: true,
+        fresh_workspace_at_end: false,
         mod_key: ModKey::Super,
         keyboard: Keyboard {
             layout: String::new(),
@@ -778,6 +779,14 @@ impl Source<'_> {
                             "follows-mouse" => config.focus_follows_mouse = self.boolean(n)?,
                             "cross-outputs" => config.focus_crosses_outputs = self.boolean(n)?,
                             _ => return Err(self.unknown(n, "focus")),
+                        }
+                    }
+                }
+                "workspaces" => {
+                    for n in self.block(node)? {
+                        match n.name().value() {
+                            "fresh-at-end" => config.fresh_workspace_at_end = self.boolean(n)?,
+                            _ => return Err(self.unknown(n, "workspaces")),
                         }
                     }
                 }

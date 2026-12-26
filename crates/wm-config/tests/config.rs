@@ -212,6 +212,15 @@ fn optional_includes_may_be_missing() {
 }
 
 #[test]
+fn fresh_workspaces_are_off_unless_asked_for() {
+    let dir = Dir::new("fresh");
+    assert!(!dir.load("").unwrap().fresh_workspace_at_end);
+    assert!(dir.load("workspaces { fresh-at-end #true; }").unwrap().fresh_workspace_at_end);
+    assert!(dir.load("workspaces { fresh-at-start #true; }").is_err());
+    assert!(dir.load("workspaces { fresh-at-end 3; }").is_err());
+}
+
+#[test]
 fn rules_combine_and_later_ones_win() {
     let dir = Dir::new("rules");
     let config = dir

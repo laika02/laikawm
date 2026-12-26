@@ -74,6 +74,12 @@ focus {
     cross-outputs #true
 }
 
+workspaces {
+    // Whether workspace-next and workspace-previous stop at a new workspace
+    // before they wrap around.
+    fresh-at-end #false
+}
+
 input {
     // "super" or "alt". Nested sessions use alt whatever this says, unless
     // laikawm is started with --mod.
