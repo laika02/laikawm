@@ -216,6 +216,227 @@ fn workspaces_are_dynamic() {
     assert_eq!(m.revision(), before);
 }
 
+fn place(m: &mut Model, window_id: WindowId, target: DropTarget) {
+    // The preview shown while hovering must match what the drop does.
+    let preview = m.preview(window_id, target);
+    m.apply(&Command::Place { window_id, target }).unwrap();
+    assert_eq!(preview, Some(rect(m, window_id)));
+}
+
+#[test]
+fn drop_zones() {
+    use Direction::*;
+    let mut m = model();
+    let (a, b) = (m.add_window(), m.add_window());
+    let at = |m: &Model, x, y| m.drop_target(a, x, y);
+    // b occupies 500..1000 by 0..600.
+    assert_eq!(
+        at(&m, 750.0, 300.0),
+        Some(DropTarget::Swap { window_id: b })
+    );
+    assert_eq!(
+        at(&m, 510.0, 300.0),
+        Some(DropTarget::Edge {
+            window_id: b,
+            side: Left
+        })
+    );
+    assert_eq!(
+        at(&m, 950.0, 300.0),
+        Some(DropTarget::Edge {
+            window_id: b,
+            side: Right
+        })
+    );
+    assert_eq!(
+        at(&m, 750.0, 60.0),
+        Some(DropTarget::Edge {
+            window_id: b,
+            side: Up
+        })
+    );
+    assert_eq!(
+        at(&m, 750.0, 540.0),
+        Some(DropTarget::Edge {
+            window_id: b,
+            side: Down
+        })
+    );
+    assert_eq!(
+        at(&m, 995.0, 300.0),
+        Some(DropTarget::Workspace { side: Right })
+    );
+    assert_eq!(at(&m, 750.0, 5.0), Some(DropTarget::Workspace { side: Up }));
+    assert_eq!(at(&m, 250.0, 300.0), None, "over itself");
+    assert_eq!(at(&m, -5.0, 300.0), None);
+
+    m.remove_window(b);
+    assert_eq!(at(&m, 750.0, 300.0), None, "a lone tile has nowhere to go");
+}
+
+#[test]
+fn drops() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    place(
+        &mut m,
+        c,
+        DropTarget::Edge {
+            window_id: a,
+            side: Direction::Up,
+        },
+    );
+    assert_eq!(rect(&m, c), Rect::new(0, 0, 500, 300));
+    assert_eq!(rect(&m, b), Rect::new(500, 0, 500, 600));
+    place(
+        &mut m,
+        a,
+        DropTarget::Workspace {
+            side: Direction::Down,
+        },
+    );
+    assert_eq!(rect(&m, a), Rect::new(0, 300, 1000, 300));
+    let old = rect(&m, b);
+    place(&mut m, a, DropTarget::Swap { window_id: b });
+    assert_eq!(rect(&m, a), old);
+
+    let before = m.placements();
+    let onto_itself = DropTarget::Edge {
+        window_id: a,
+        side: Direction::Up,
+    };
+    assert!(
+        m.apply(&Command::Place {
+            window_id: a,
+            target: onto_itself
+        })
+        .is_err()
+    );
+    assert_eq!(m.placements(), before);
+}
+
+#[test]
+fn drop_after_switching_workspace() {
+    let mut m = model();
+    let a = m.add_window();
+    m.apply(&Command::SelectWorkspace {
+        workspace: WorkspaceId(2),
+    })
+    .unwrap();
+    let target = m.drop_target(a, 500.0, 300.0).unwrap();
+    place(&mut m, a, target);
+    assert_eq!(rect(&m, a), AREA);
+    assert_eq!(m.workspaces().count(), 1);
+}
+
+#[test]
+fn floating_round_trip_remembers_geometry() {
+    let mut m = model();
+    let (a, b) = (m.add_window(), m.add_window());
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    assert_eq!(rect(&m, a), AREA);
+    m.apply(&Command::MoveFloating {
+        window_id: b,
+        x: 33,
+        y: 44,
+    })
+    .unwrap();
+    let float = rect(&m, b);
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    assert_eq!(rect(&m, b), Rect::new(500, 0, 500, 600));
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    assert_eq!(rect(&m, b), float);
+    m.apply(&Command::FocusOtherLayer {}).unwrap();
+    assert_eq!(m.focused(), Some(a));
+    assert!(
+        m.apply(&Command::MoveFloating {
+            window_id: a,
+            x: 0,
+            y: 0
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn floating_edges_and_client_sizes() {
+    let mut m = model();
+    let d = m.add_floating(200, 100, None);
+    assert_eq!(rect(&m, d), Rect::new(400, 250, 200, 100));
+    let edge = |m: &mut Model, edge, delta| {
+        m.apply(&Command::MoveEdge {
+            window_id: d,
+            edge,
+            delta,
+        })
+        .unwrap()
+    };
+    edge(&mut m, Direction::Left, -50);
+    assert_eq!(rect(&m, d), Rect::new(350, 250, 250, 100));
+    // The client insists on 200: the right edge, not being dragged, stays.
+    m.float_resized(d, 200, 100, &[Direction::Right]);
+    assert_eq!(rect(&m, d), Rect::new(400, 250, 200, 100));
+    edge(&mut m, Direction::Right, i32::MIN);
+    assert_eq!(rect(&m, d).w, MIN_TILE);
+    m.apply(&Command::MoveFloating {
+        window_id: d,
+        x: i32::MAX,
+        y: i32::MIN,
+    })
+    .unwrap();
+    assert!(rect(&m, d).x < 1000 && rect(&m, d).y == 0);
+}
+
+#[test]
+fn fullscreen_hides_all_but_a_focused_dialog() {
+    let mut m = model();
+    let (a, b) = (m.add_window(), m.add_window());
+    m.apply(&Command::ToggleFullscreen {}).unwrap();
+    assert_eq!(m.placements().len(), 1);
+    assert_eq!(rect(&m, b), AREA);
+    let late = m.add_window();
+    assert_eq!(
+        m.focused(),
+        Some(b),
+        "a new tile must not interrupt fullscreen"
+    );
+    let dialog = m.add_floating(100, 100, Some(b));
+    assert_eq!(
+        m.placements()
+            .iter()
+            .map(|p| p.window_id)
+            .collect::<Vec<_>>(),
+        [b, dialog]
+    );
+    m.remove_window(dialog);
+    m.apply(&Command::ToggleFullscreen {}).unwrap();
+    assert_eq!(m.placements().len(), 3);
+    assert_eq!(rect(&m, a).w, 500);
+    assert!(m.workspace_of(late).is_some());
+
+    // Focusing a hidden window leaves the zoom instead of focusing blindly.
+    m.apply(&Command::ToggleMaximized {}).unwrap();
+    focus(&mut m, a);
+    assert_eq!(m.placements().len(), 3);
+    // Clients on hidden workspaces cannot force themselves forward.
+    m.apply(&Command::SelectWorkspace {
+        workspace: WorkspaceId(9),
+    })
+    .unwrap();
+    assert!(!m.set_zoom(a, Some(Zoom::Fullscreen)));
+}
+
+#[test]
+fn tiling_a_dialog_over_a_maximized_window_shows_it() {
+    let mut m = model();
+    m.add_window();
+    m.apply(&Command::ToggleMaximized {}).unwrap();
+    let dialog = m.add_floating(100, 100, None);
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    assert_eq!(m.focused(), Some(dialog));
+    assert!(m.placement(dialog).is_some());
+}
+
 #[test]
 fn method_list_matches_serde_names() {
     for method in Command::METHODS {
@@ -225,6 +446,8 @@ fn method_list_matches_serde_names() {
             .unwrap_or_default();
         assert!(!err.contains("unknown variant"), "{method}: {err}");
     }
+    let empty = serde_json::json!({ "method": "window.toggle_floating", "params": {} });
+    assert!(serde_json::from_value::<Command>(empty).is_ok());
 }
 
 fn direction() -> impl Strategy<Value = Direction> {
@@ -239,29 +462,49 @@ fn direction() -> impl Strategy<Value = Direction> {
 #[derive(Debug, Clone)]
 enum Op {
     Open,
+    Dialog(i32, i32),
     Close(usize),
+    Drop(u64, f64, f64),
     Do(Command),
 }
 
 fn op() -> impl Strategy<Value = Op> {
     let ws = || (1u32..5).prop_map(WorkspaceId);
+    let id = || (0u64..12).prop_map(WindowId);
     let axis = prop_oneof![
         Just(None),
         Just(Some(Axis::Horizontal)),
         Just(Some(Axis::Vertical))
     ];
-    prop_oneof![
-        3 => Just(Op::Open),
-        1 => any::<usize>().prop_map(Op::Close),
-        1 => (0u64..12).prop_map(|n| Op::Do(Command::Focus { window_id: WindowId(n) })),
-        1 => direction().prop_map(|direction| Op::Do(Command::FocusDirection { direction })),
-        1 => direction().prop_map(|direction| Op::Do(Command::Swap { direction })),
-        1 => direction().prop_map(|direction| Op::Do(Command::Move { direction })),
+    let simple = prop_oneof![
+        Just(Command::FocusOtherLayer {}),
+        Just(Command::ToggleFloating {}),
+        Just(Command::ToggleFloating {}),
+        Just(Command::ToggleMaximized {}),
+        Just(Command::ToggleFullscreen {}),
+    ];
+    let command = prop_oneof![
+        3 => simple,
+        1 => id().prop_map(|window_id| Command::Focus { window_id }),
+        1 => direction().prop_map(|direction| Command::FocusDirection { direction }),
+        1 => direction().prop_map(|direction| Command::Swap { direction }),
+        1 => direction().prop_map(|direction| Command::Move { direction }),
         2 => (direction(), 1i32..400)
-            .prop_map(|(direction, amount)| Op::Do(Command::Resize { direction, amount })),
-        1 => axis.prop_map(|axis| Op::Do(Command::SplitNext { axis })),
-        1 => ws().prop_map(|workspace| Op::Do(Command::SelectWorkspace { workspace })),
-        1 => ws().prop_map(|workspace| Op::Do(Command::MoveToWorkspace { workspace })),
+            .prop_map(|(direction, amount)| Command::Resize { direction, amount }),
+        2 => (id(), direction(), any::<i32>())
+            .prop_map(|(window_id, edge, delta)| Command::MoveEdge { window_id, edge, delta }),
+        1 => (id(), any::<i32>(), any::<i32>())
+            .prop_map(|(window_id, x, y)| Command::MoveFloating { window_id, x, y }),
+        1 => axis.prop_map(|axis| Command::SplitNext { axis }),
+        1 => ws().prop_map(|workspace| Command::SelectWorkspace { workspace }),
+        1 => ws().prop_map(|workspace| Command::MoveToWorkspace { workspace }),
+    ];
+    prop_oneof![
+        4 => Just(Op::Open),
+        1 => (1i32..5000, 1i32..5000).prop_map(|(w, h)| Op::Dialog(w, h)),
+        2 => any::<usize>().prop_map(Op::Close),
+        3 => (0u64..12, 0.0..1.0, 0.0..1.0).prop_map(|(w, x, y)| Op::Drop(w, x, y)),
+        10 => command.prop_map(Op::Do),
     ]
 }
 
@@ -275,12 +518,27 @@ proptest! {
         for op in ops {
             match op {
                 Op::Open if open.len() < 10 => open.push(m.add_window()),
-                Op::Open => {}
+                Op::Dialog(w, h) if open.len() < 10 => {
+                    open.push(m.add_floating(w, h, open.first().copied()));
+                }
+                Op::Open | Op::Dialog(..) => {}
                 Op::Close(n) if !open.is_empty() => {
                     let id = open.remove(n % open.len());
                     prop_assert!(m.remove_window(id));
                 }
                 Op::Close(_) => {}
+                Op::Drop(id, x, y) => {
+                    let window_id = WindowId(id);
+                    let (x, y) = (x * area.w as f64, y * area.h as f64);
+                    let target = m.drop_target(window_id, area.x as f64 + x, area.y as f64 + y);
+                    if let (Some(target), true) = (target, open.contains(&window_id)) {
+                        let preview = m.preview(window_id, target);
+                        prop_assert!(preview.is_some());
+                        let placed = m.apply(&Command::Place { window_id, target }).is_ok();
+                        prop_assert!(placed);
+                        prop_assert_eq!(preview, m.placement(window_id).map(|p| p.rect));
+                    }
+                }
                 Op::Do(c) => {
                     let (rev, before) = (m.revision(), m.placements());
                     if !matches!(m.apply(&c), Ok(Outcome::Changed)) {
@@ -290,23 +548,31 @@ proptest! {
                 }
             }
 
-            let mut all: Vec<_> = m.workspaces().flat_map(|(_, t)| t.windows()).collect();
+            let mut all: Vec<_> = m
+                .workspaces()
+                .flat_map(|(_, t, f)| t.windows().into_iter().chain(f.iter().map(|(w, _)| *w)))
+                .collect();
             all.sort();
             let mut expected = open.clone();
             expected.sort();
             prop_assert_eq!(all, expected);
 
-            let tiles = m.placements();
-            prop_assert_eq!(m.focused().is_some(), !tiles.is_empty());
+            let shown = m.placements();
+            prop_assert_eq!(m.focused().is_some(), !shown.is_empty());
             if let Some(f) = m.focused() {
-                prop_assert!(tiles.iter().any(|p| p.window_id == f));
+                prop_assert!(shown.iter().any(|p| p.window_id == f), "focus is hidden");
             }
-            for (i, p) in tiles.iter().enumerate() {
+            for (i, p) in shown.iter().enumerate() {
                 let r = p.rect;
                 prop_assert!(r.w > 0 && r.h > 0);
+                if p.kind == WindowKind::Floating {
+                    prop_assert!(r.x < area.x + area.w && r.x + r.w > area.x);
+                    prop_assert!(r.y < area.y + area.h && r.y >= area.y);
+                    continue;
+                }
                 prop_assert!(r.x >= area.x && r.y >= area.y);
                 prop_assert!(r.x + r.w <= area.x + area.w && r.y + r.h <= area.y + area.h);
-                for q in &tiles[i + 1..] {
+                for q in shown[i + 1..].iter().filter(|q| q.kind == WindowKind::Tiled) {
                     let s = q.rect;
                     let apart = r.x + r.w <= s.x || s.x + s.w <= r.x
                         || r.y + r.h <= s.y || s.y + s.h <= r.y;

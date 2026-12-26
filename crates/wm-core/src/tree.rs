@@ -393,20 +393,49 @@ impl Tree {
         area: Rect,
         params: &LayoutParams,
     ) -> ResizeOutcome {
-        if amount <= 0 || !self.contains(id) {
+        if amount <= 0 {
             return ResizeOutcome::NoDivider;
         }
-        let Some(root) = &mut self.root else {
-            return ResizeOutcome::NoDivider;
-        };
-        let area = area.inset(params.gap_outer);
         let delta = if dir.is_forward() { amount } else { -amount };
-        let gap = params.gap_inner;
-        match root.move_boundary(id, dir.axis(), dir.is_forward(), delta, area, gap) {
-            ResizeOutcome::NoDivider => {
-                root.move_boundary(id, dir.axis(), !dir.is_forward(), delta, area, gap)
-            }
+        match self.move_edge(id, dir, delta, area, params) {
+            ResizeOutcome::NoDivider => self.move_edge(id, dir.opposite(), delta, area, params),
             done => done,
         }
+    }
+
+    /// Moves the divider on the `edge` side of `id` by `delta` pixels, where
+    /// positive means right or down.
+    pub fn move_edge(
+        &mut self,
+        id: WindowId,
+        edge: Direction,
+        delta: i32,
+        area: Rect,
+        params: &LayoutParams,
+    ) -> ResizeOutcome {
+        match &mut self.root {
+            Some(root) if root.contains(id) && delta != 0 => root.move_boundary(
+                id,
+                edge.axis(),
+                edge.is_forward(),
+                delta,
+                area.inset(params.gap_outer),
+                params.gap_inner,
+            ),
+            _ => ResizeOutcome::NoDivider,
+        }
+    }
+
+    /// Whether a divider bounds `id` on this side (as opposed to the screen).
+    pub fn has_divider(&self, id: WindowId, edge: Direction) -> bool {
+        fn walk(node: &Node, id: WindowId, edge: Direction) -> bool {
+            let Node::Split(s) = node else { return false };
+            let in_first = s.first.contains(id);
+            let child = if in_first { &s.first } else { &s.second };
+            (s.axis == edge.axis() && in_first == edge.is_forward()) || walk(child, id, edge)
+        }
+        self.root
+            .as_ref()
+            .is_some_and(|r| r.contains(id) && walk(r, id, edge))
     }
 }

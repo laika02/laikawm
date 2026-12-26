@@ -1,5 +1,6 @@
 //! laikawm: compositor process. Only the nested backend exists so far.
 
+mod drag;
 mod handlers;
 mod input;
 mod ipc;

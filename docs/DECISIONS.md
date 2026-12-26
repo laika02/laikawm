@@ -38,6 +38,19 @@ The end-to-end test runs in a headless Sway with a private `XDG_RUNTIME_DIR`
 and no session bus. It cannot disturb a real session, and the host can take
 screenshots without any capture support in laikawm.
 
+## ADR-7: Fullscreen yields only to the user
+
+A new tile opens behind a fullscreen window without taking focus. A new
+floating window, normally the application's own dialog, does appear above it,
+and is hidden again once it loses focus. Focusing a hidden tile ends the zoom.
+A client on a hidden workspace cannot bring itself forward by going
+fullscreen.
+
+## ADR-8: What floats by default
+
+Toplevels with a parent and toplevels whose minimum and maximum size are
+equal. Everything else tiles; window rules (M3) will override this.
+
 ## Open
 
 - **License:** the owner's decision. Dependencies are all permissive.

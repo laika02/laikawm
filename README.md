@@ -32,9 +32,17 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+Ctrl+direction | Swap with the neighbour |
 | Mod+B / Mod+V | Next window splits side by side / stacked |
 | Mod+R, then directions | Resize mode; Escape or Return leaves |
+| Mod+M / Mod+F | Maximize / fullscreen |
+| Mod+Shift+Space | Toggle floating |
+| Mod+Space | Focus floating or tiled windows |
 | Mod+1..0 | Workspace 1..10 |
 | Mod+Shift+1..0 | Send window to workspace |
 | Mod+Shift+E | Quit |
+
+Mod+left drag moves a window. Over another tile, its outer parts insert
+against that edge and its centre swaps; the screen edge inserts along the
+whole workspace. A highlight shows the result, and Escape cancels. Switching
+workspace mid-drag carries the tile along. Mod+right drag resizes.
 
 Resize keys move the *divider*: Right always moves it right, whichever side
 of it is focused.

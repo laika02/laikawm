@@ -54,7 +54,10 @@ impl State {
         // Front to back.
         let mut popups: Vec<Element> = Vec::new();
         let mut tiles: Vec<Element> = Vec::new();
-        for (id, mapped) in self.windows.iter_mut().filter(|(_, m)| m.visible) {
+        for id in self.stack.iter().rev() {
+            let Some(mapped) = self.windows.get_mut(id) else {
+                continue;
+            };
             let Some(surface) = toplevel_surface(mapped) else {
                 continue;
             };
@@ -93,12 +96,15 @@ impl State {
                     .map(Element::from),
             );
 
+            if mapped.border_width() == 0 {
+                continue;
+            }
             let color = if focused == Some(*id) {
                 FOCUSED
             } else {
                 UNFOCUSED
             };
-            for (buffer, strip) in mapped.border.iter_mut().zip(border_strips(mapped.tile)) {
+            for (buffer, strip) in mapped.border.iter_mut().zip(border_strips(mapped.rect)) {
                 buffer.update(Size::from((strip.w, strip.h)), color);
                 let at: Point<i32, Logical> = (strip.x, strip.y).into();
                 tiles.push(Element::from(SolidColorRenderElement::from_buffer(
@@ -109,6 +115,17 @@ impl State {
                     Kind::Unspecified,
                 )));
             }
+        }
+        if let Some(r) = self.drop_preview {
+            self.preview_buffer.update(Size::from((r.w, r.h)), FOCUSED);
+            let at: Point<i32, Logical> = (r.x, r.y).into();
+            popups.push(Element::from(SolidColorRenderElement::from_buffer(
+                &self.preview_buffer,
+                at.to_physical_precise_round::<_, i32>(scale),
+                scale,
+                0.35,
+                Kind::Unspecified,
+            )));
         }
         popups.append(&mut tiles);
 

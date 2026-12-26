@@ -21,6 +21,12 @@ Usage: laikactl [--socket PATH] COMMAND
   resize DIRECTION PIXELS      move the divider in that direction
   split horizontal|vertical|none   split axis for the next window only
   workspace N
+  float                        toggle between floating and tiled
+  focus-layer                  switch between floating and tiled windows
+  maximize | fullscreen        toggle
+  place ID edge OTHER SIDE     tile ID against one side of tile OTHER
+  place ID swap OTHER          exchange places with OTHER
+  place ID workspace SIDE      tile ID along a whole side of the workspace
   close [ID]                   ask a window to close
   quit                         stop the compositor
   raw METHOD [PARAMS_JSON]
@@ -56,6 +62,24 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["split", "none"] => ("layout.split_next", json!({ "axis": null })),
         ["split", axis] => ("layout.split_next", json!({ "axis": axis })),
         ["workspace", n] => ("workspace.select", json!({ "workspace": number(n)? })),
+        ["float"] => ("window.toggle_floating", json!({})),
+        ["focus-layer"] => ("window.focus_other_layer", json!({})),
+        ["maximize"] => ("window.toggle_maximized", json!({})),
+        ["fullscreen"] => ("window.toggle_fullscreen", json!({})),
+        ["place", id, target @ ..] => {
+            let target = match target {
+                ["edge", other, side] => {
+                    json!({ "kind": "edge", "window_id": number(other)?, "side": side })
+                }
+                ["swap", other] => json!({ "kind": "swap", "window_id": number(other)? }),
+                ["workspace", side] => json!({ "kind": "workspace", "side": side }),
+                _ => bail!("place: expected edge OTHER SIDE, swap OTHER or workspace SIDE"),
+            };
+            (
+                "window.place",
+                json!({ "window_id": number(id)?, "target": target }),
+            )
+        }
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
         ["quit"] => ("system.quit", json!({})),

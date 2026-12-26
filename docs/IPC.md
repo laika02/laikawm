@@ -25,13 +25,22 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `window.swap` | `direction` | `swap DIR` |
 | `window.move` | `direction` | `move DIR` |
 | `window.move_to_workspace` | `workspace` | `move-to-workspace N` |
+| `window.place` | `window_id`, `target` | `place ID ...` |
+| `window.focus_other_layer` | | `focus-layer` |
+| `window.toggle_floating` | | `float` |
+| `window.move_floating` | `window_id`, `x`, `y` | |
+| `window.toggle_maximized` | | `maximize` |
+| `window.toggle_fullscreen` | | `fullscreen` |
+| `layout.move_edge` | `window_id`, `edge`, `delta` | |
 | `window.close` | `window_id` (optional) | `close [ID]` |
 | `layout.resize` | `direction`, `amount` | `resize DIR PX` |
 | `layout.split_next` | `axis`: `horizontal`, `vertical` or null | `split AXIS` |
 | `workspace.select` | `workspace` | `workspace N` |
 
-`direction` is `left`, `right`, `up` or `down`. Commands act on the focused
-window. Geometry is in global logical pixels.
+`direction` is `left`, `right`, `up` or `down`. Commands without a
+`window_id` act on the focused window. `target` is one of
+`{"kind":"edge","window_id":2,"side":"up"}`,
+`{"kind":"swap","window_id":2}` and `{"kind":"workspace","side":"left"}`. Geometry is in global logical pixels.
 
 `outcome` is `changed`; `unchanged` when valid but without effect, such as
 focusing past the last tile; or `requested` for close, which the client may

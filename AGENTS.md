@@ -8,13 +8,13 @@ Read [STATUS.md](STATUS.md) first ("Resume here"), then the relevant part of
 ```sh
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build && python3 tests/nested_smoke.py target/debug
+cargo build && for t in tests/nested_*.py; do python3 $t target/debug; done
 tools/remote.sh test --workspace      # same, on the owner's build host
 ```
 
 ## Rules
 
-- Never test in the owner's live session. `tests/nested_smoke.py` brings its
+- Never test in the owner's live session. `tests/harness.py` brings its
   own headless Sway; use it or copy its isolation.
 - `wm-core` stays free of Wayland and graphics types. Every user action is a
   `wm_core::Command` through `State::apply`; do not add a second path.

@@ -42,15 +42,21 @@ use smithay::{
         fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{ToplevelSurface, XdgShellState, decoration::XdgDecorationState},
+        shell::xdg::{
+            SurfaceCachedState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
     },
 };
-use wm_core::{Command, CommandError, LayoutParams, Model, Outcome, Rect, WindowId};
+use wm_core::{
+    Command, CommandError, Direction, LayoutParams, Model, Outcome, Rect, WindowId, WindowKind,
+    Zoom,
+};
 
 use crate::{
+    drag::Drag,
     input::{KeyMode, ModKey},
     nested::Backend,
 };
@@ -60,8 +66,11 @@ pub const BORDER: i32 = 2;
 
 pub struct MappedWindow {
     pub window: Window,
-    /// Tile rectangle including the border. Kept while hidden.
-    pub tile: Rect,
+    /// Outer rectangle including the border. Kept while hidden.
+    pub rect: Rect,
+    pub kind: WindowKind,
+    /// Edges that stay put if a floating client picks its own size.
+    pub anchor: Vec<Direction>,
     pub visible: bool,
     /// Persistent buffers, so damage tracking recognises unchanged borders.
     pub border: [SolidColorBuffer; 4],
@@ -70,7 +79,15 @@ pub struct MappedWindow {
 impl MappedWindow {
     /// Where the window's visible geometry starts, inside the border.
     pub fn content(&self) -> Rect {
-        self.tile.inset(BORDER)
+        self.rect.inset(self.border_width())
+    }
+
+    pub fn border_width(&self) -> i32 {
+        if self.kind == WindowKind::Fullscreen {
+            0
+        } else {
+            BORDER
+        }
     }
 
     /// Where the surface's own origin lies. It differs from `content` when
@@ -79,6 +96,13 @@ impl MappedWindow {
         let c = self.content();
         Point::from((c.x, c.y)) - self.window.geometry().loc
     }
+}
+
+/// A toplevel that has not attached a first buffer yet.
+pub struct UnmappedWindow {
+    pub window: Window,
+    /// A state the client asked for before mapping.
+    pub zoom: Option<Zoom>,
 }
 
 pub struct State {
@@ -91,8 +115,13 @@ pub struct State {
 
     pub model: Model,
     pub windows: HashMap<WindowId, MappedWindow>,
-    /// Toplevels that have not attached a first buffer yet.
-    pub unmapped: Vec<Window>,
+    /// Visible windows, bottom to top.
+    pub stack: Vec<WindowId>,
+    pub unmapped: Vec<UnmappedWindow>,
+    pub drag: Option<Drag>,
+    /// Where the dragged tile would land.
+    pub drop_preview: Option<Rect>,
+    pub preview_buffer: SolidColorBuffer,
     children: Vec<Child>,
 
     pub backend: Backend,
@@ -207,7 +236,11 @@ impl State {
             ipc_path,
             model: Model::new(Rect::new(0, 0, 1, 1), LayoutParams::default()),
             windows: HashMap::new(),
+            stack: Vec::new(),
             unmapped: Vec::new(),
+            drag: None,
+            drop_preview: None,
+            preview_buffer: SolidColorBuffer::default(),
             children: Vec::new(),
             backend,
             output,
@@ -249,30 +282,37 @@ impl State {
 
     /// Makes surfaces, focus and the screen match the model.
     pub fn sync(&mut self) {
-        let placements: HashMap<_, _> = self
-            .model
-            .placements()
-            .into_iter()
-            .map(|p| (p.window_id, p.rect))
-            .collect();
+        let placements = self.model.placements();
+        self.stack = placements.iter().map(|p| p.window_id).collect();
         let focused = self.model.focused();
 
         for (id, mapped) in &mut self.windows {
-            let tile = placements.get(id).copied();
-            if let Some(tile) = tile {
-                mapped.tile = tile;
+            let place = placements.iter().find(|p| p.window_id == *id);
+            if let Some(place) = place {
+                (mapped.rect, mapped.kind) = (place.rect, place.kind);
                 let c = mapped.content();
                 let overlap = Rectangle::from_size((c.w, c.h).into());
                 mapped.window.output_enter(&self.output, overlap);
             } else if mapped.visible {
                 mapped.window.output_leave(&self.output);
             }
-            mapped.visible = tile.is_some();
+            mapped.visible = place.is_some();
             mapped.window.set_activated(focused == Some(*id));
             if let Some(toplevel) = mapped.window.toplevel() {
-                configure_tile(toplevel, mapped.tile);
+                let c = mapped.content();
+                set_pending(toplevel, Some((c.w, c.h)), mapped.kind);
                 toplevel.send_pending_configure();
             }
+        }
+
+        // A tile may be carried to another workspace; nothing else survives
+        // its window going out of sight.
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| !d.carries_tile() && !self.stack.contains(&d.window))
+        {
+            self.cancel_drag();
         }
 
         let surface = focused
@@ -288,8 +328,8 @@ impl State {
     }
 
     /// Tells the pointer what is under it now that things may have moved.
-    fn refresh_pointer_focus(&mut self) {
-        let Some(pointer) = self.seat.get_pointer() else {
+    pub fn refresh_pointer_focus(&mut self) {
+        let Some(pointer) = self.seat.get_pointer().filter(|_| self.drag.is_none()) else {
             return;
         };
         let location = pointer.current_location();
@@ -322,52 +362,125 @@ impl State {
         if let Some(id) = self.window_id(surface) {
             if has_buffer {
                 self.windows[&id].window.on_commit();
+                self.adopt_client_size(id);
             } else if let Some(mapped) = self.unmap(id) {
-                self.unmapped.push(mapped.window);
+                self.unmapped.push(UnmappedWindow {
+                    window: mapped.window,
+                    zoom: None,
+                });
             }
             return;
         }
 
-        let Some(index) = self
-            .unmapped
-            .iter()
-            .position(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
-        else {
+        let Some(index) = self.unmapped.iter().position(|u| u.is(surface)) else {
             return;
         };
         if has_buffer {
-            let window = self.unmapped.swap_remove(index);
-            window.on_commit();
-            let id = self.model.add_window();
-            tracing::info!(id = id.0, "window mapped");
-            self.windows.insert(
-                id,
-                MappedWindow {
-                    window,
-                    tile: Rect::default(),
-                    visible: false,
-                    border: Default::default(),
-                },
-            );
-            self.sync();
-        } else if let Some(toplevel) = self.unmapped[index].toplevel()
-            && !toplevel.is_initial_configure_sent()
-        {
+            let unmapped = self.unmapped.swap_remove(index);
+            self.map(unmapped);
+            return;
+        }
+        let unmapped = &self.unmapped[index];
+        let Some(toplevel) = unmapped.window.toplevel() else {
+            return;
+        };
+        if toplevel.is_initial_configure_sent() {
+            return;
+        }
+        if wants_floating(toplevel) && unmapped.zoom.is_none() {
+            // No size: the client knows best how large its dialog should be.
+            set_pending(toplevel, None, WindowKind::Floating);
+        } else {
             // Predict the tile on a scratch copy, so the first frame already
             // has the right size without reserving space for a client that
             // may never draw.
             let mut trial = self.model.clone();
             let id = trial.add_window();
-            if let Some(p) = trial.placements().into_iter().find(|p| p.window_id == id) {
-                configure_tile(toplevel, p.rect);
+            if unmapped.zoom.is_some() && trial.focused() == Some(id) {
+                trial.set_zoom(id, unmapped.zoom);
             }
+            if let Some(place) = trial.placement(id) {
+                let border = if place.kind == WindowKind::Fullscreen {
+                    0
+                } else {
+                    BORDER
+                };
+                let c = place.rect.inset(border);
+                set_pending(toplevel, Some((c.w, c.h)), place.kind);
+            }
+        }
+        toplevel.send_configure();
+    }
+
+    fn map(&mut self, UnmappedWindow { window, zoom }: UnmappedWindow) {
+        window.on_commit();
+        let dialog = window.toplevel().filter(|t| wants_floating(t));
+        let id = if let Some(toplevel) = dialog {
+            let size = window.geometry().size;
+            let parent = toplevel.parent().and_then(|p| self.window_id(&p));
+            self.model
+                .add_floating(size.w + 2 * BORDER, size.h + 2 * BORDER, parent)
+        } else {
+            self.model.add_window()
+        };
+        // Not if it was put behind someone else's fullscreen window.
+        if zoom.is_some() && self.model.focused() == Some(id) {
+            self.model.set_zoom(id, zoom);
+        }
+        tracing::info!(id = id.0, "window mapped");
+        let mapped = MappedWindow {
+            window,
+            rect: Rect::default(),
+            kind: WindowKind::Tiled,
+            anchor: Vec::new(),
+            visible: false,
+            border: Default::default(),
+        };
+        self.windows.insert(id, mapped);
+        self.sync();
+    }
+
+    /// A floating client may refuse the size it was given, or change size on
+    /// its own. Once it has seen our latest request, its answer is final.
+    fn adopt_client_size(&mut self, id: WindowId) {
+        let mapped = &self.windows[&id];
+        if mapped.kind != WindowKind::Floating {
+            return;
+        }
+        let Some(toplevel) = mapped.window.toplevel() else {
+            return;
+        };
+        let acked = toplevel.with_committed_state(|s| s.and_then(|s| s.size));
+        let actual = mapped.window.geometry().size;
+        let asked = mapped.content();
+        if acked != Some((asked.w, asked.h).into()) || actual == (asked.w, asked.h).into() {
+            return;
+        }
+        let (w, h) = (actual.w + 2 * BORDER, actual.h + 2 * BORDER);
+        if self.model.float_resized(id, w, h, &mapped.anchor) {
+            self.sync();
+        }
+    }
+
+    /// A client asks to enter (`Some`) or leave maximized or fullscreen.
+    pub fn client_zoom_request(&mut self, toplevel: &ToplevelSurface, zoom: Option<Zoom>) {
+        let surface = toplevel.wl_surface();
+        if let Some(id) = self.window_id(surface) {
+            if self.model.set_zoom(id, zoom) {
+                self.sync();
+            }
+        } else if let Some(unmapped) = self.unmapped.iter_mut().find(|u| u.is(surface)) {
+            unmapped.zoom = zoom;
+        }
+        // The protocol wants an answer even when nothing changes. Before the
+        // initial commit, the initial configure is that answer.
+        if toplevel.is_initial_configure_sent() {
             toplevel.send_configure();
         }
     }
 
     pub fn toplevel_gone(&mut self, surface: &WlSurface) {
-        self.unmapped
-            .retain(|w| w.toplevel().is_some_and(|t| t.wl_surface() != surface));
+        self.unmapped.retain(|u| !u.is(surface));
         if let Some(id) = self.window_id(surface) {
             self.unmap(id);
         }
@@ -376,6 +489,9 @@ impl State {
     fn unmap(&mut self, id: WindowId) -> Option<MappedWindow> {
         let mapped = self.windows.remove(&id)?;
         self.model.remove_window(id);
+        if self.drag.as_ref().is_some_and(|d| d.window == id) {
+            self.cancel_drag();
+        }
         tracing::info!(id = id.0, "window unmapped");
         self.sync();
         Some(mapped)
@@ -401,12 +517,20 @@ impl State {
                 .surface_under(pos - origin.to_f64(), kind)
                 .map(|(surface, offset)| (surface, (offset + origin).to_f64()))
         };
-        let visible = || self.windows.values().filter(|m| m.visible);
-        // Popups may reach over neighbouring tiles, so they are tested first.
-        visible()
+        // Popups may reach over neighbouring windows, so they come first.
+        let top_down = || {
+            self.stack
+                .iter()
+                .rev()
+                .filter_map(|id| self.windows.get(id))
+        };
+        top_down()
             .find_map(|m| hit(m, WindowSurfaceType::POPUP))
             .or_else(|| {
-                let mapped = visible().find(|m| m.content().contains(pos.x, pos.y))?;
+                let mapped = top_down().find(|m| m.rect.contains(pos.x, pos.y))?;
+                if !mapped.content().contains(pos.x, pos.y) {
+                    return None;
+                }
                 hit(
                     mapped,
                     WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
@@ -415,10 +539,12 @@ impl State {
     }
 
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<WindowId> {
-        self.windows
-            .iter()
-            .find(|(_, m)| m.visible && m.tile.contains(pos.x, pos.y))
-            .map(|(id, _)| *id)
+        let hit = |id: &&WindowId| {
+            self.windows
+                .get(id)
+                .is_some_and(|m| m.rect.contains(pos.x, pos.y))
+        };
+        self.stack.iter().rev().find(hit).copied()
     }
 
     // --- output and frames -------------------------------------------------
@@ -528,17 +654,43 @@ pub fn toplevel_surface(mapped: &MappedWindow) -> Option<WlSurface> {
     mapped.window.toplevel().map(|t| t.wl_surface().clone())
 }
 
-fn configure_tile(toplevel: &ToplevelSurface, tile: Rect) {
-    let content = tile.inset(BORDER);
+impl UnmappedWindow {
+    fn is(&self, surface: &WlSurface) -> bool {
+        self.window
+            .toplevel()
+            .is_some_and(|t| t.wl_surface() == surface)
+    }
+}
+
+/// Dialogs and windows that cannot be resized make poor tiles.
+fn wants_floating(toplevel: &ToplevelSurface) -> bool {
+    let fixed_size = with_states(toplevel.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let SurfaceCachedState {
+            min_size, max_size, ..
+        } = *cached.current();
+        min_size == max_size && min_size.w > 0 && min_size.h > 0
+    });
+    fixed_size || toplevel.parent().is_some()
+}
+
+fn set_pending(toplevel: &ToplevelSurface, size: Option<(i32, i32)>, kind: WindowKind) {
+    use xdg_toplevel::State as Xdg;
     toplevel.with_pending_state(|state| {
-        state.size = Some((content.w, content.h).into());
-        for edge in [
-            xdg_toplevel::State::TiledLeft,
-            xdg_toplevel::State::TiledRight,
-            xdg_toplevel::State::TiledTop,
-            xdg_toplevel::State::TiledBottom,
+        state.size = size.map(Into::into);
+        for (flag, on) in [
+            (Xdg::TiledLeft, kind == WindowKind::Tiled),
+            (Xdg::TiledRight, kind == WindowKind::Tiled),
+            (Xdg::TiledTop, kind == WindowKind::Tiled),
+            (Xdg::TiledBottom, kind == WindowKind::Tiled),
+            (Xdg::Maximized, kind == WindowKind::Maximized),
+            (Xdg::Fullscreen, kind == WindowKind::Fullscreen),
         ] {
-            state.states.set(edge);
+            if on {
+                state.states.set(flag);
+            } else {
+                state.states.unset(flag);
+            }
         }
     });
 }

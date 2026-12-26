@@ -9,5 +9,8 @@ mod model;
 mod tree;
 
 pub use geometry::{Axis, Direction, Rect};
-pub use model::{Command, CommandError, Model, Outcome, Placement, WindowId, WorkspaceId};
+pub use model::{
+    Command, CommandError, DropTarget, Model, Outcome, Placement, WindowId, WindowKind,
+    WorkspaceId, Zoom,
+};
 pub use tree::{LayoutParams, MIN_TILE, ResizeOutcome, Tree};

@@ -16,10 +16,15 @@ use smithay::{
         tablet::TabletSeatHandler,
     },
     reexports::{
-        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+            shell::server::xdg_toplevel::ResizeEdge,
+        },
         wayland_server::{
             Client, Resource,
-            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
         },
     },
     utils::{Point, Rectangle, Serial},
@@ -49,8 +54,9 @@ use smithay::{
         shm::{ShmHandler, ShmState},
     },
 };
+use wm_core::{Direction, WindowId, Zoom};
 
-use crate::state::{ClientState, State, toplevel_surface};
+use crate::state::{ClientState, State, UnmappedWindow, toplevel_surface};
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -96,7 +102,8 @@ impl XdgShellHandler for State {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // Configured on its first commit, mapped on its first buffer.
-        self.unmapped.push(Window::new_wayland_window(surface));
+        let window = Window::new_wayland_window(surface);
+        self.unmapped.push(UnmappedWindow { window, zoom: None });
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -166,12 +173,70 @@ impl XdgShellHandler for State {
         }
     }
 
-    // Interactive move/resize requests are ignored: every window is tiled
-    // until floating windows arrive in M2. Maximize and fullscreen keep
-    // Smithay's default, a configure that does not grant the state.
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        if let Some((id, button)) = self.client_grab(&surface, serial) {
+            self.start_move(id, button, true);
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        edges: ResizeEdge,
+    ) {
+        use Direction::*;
+        let edges = match edges {
+            ResizeEdge::Top => vec![Up],
+            ResizeEdge::Bottom => vec![Down],
+            ResizeEdge::Left => vec![Left],
+            ResizeEdge::Right => vec![Right],
+            ResizeEdge::TopLeft => vec![Up, Left],
+            ResizeEdge::TopRight => vec![Up, Right],
+            ResizeEdge::BottomLeft => vec![Down, Left],
+            ResizeEdge::BottomRight => vec![Down, Right],
+            _ => return,
+        };
+        if let Some((id, button)) = self.client_grab(&surface, serial) {
+            self.start_resize(id, button, Some(edges));
+        }
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.client_zoom_request(&surface, Some(Zoom::Maximized));
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.client_zoom_request(&surface, None);
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.client_zoom_request(&surface, Some(Zoom::Fullscreen));
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.client_zoom_request(&surface, None);
+    }
+
+    // minimize_request keeps its default: ignored. There is no minimized
+    // state to put a window in (PROJECT.md §4.4).
 }
 
 impl State {
+    /// Checks that an interactive request stems from a button press on this
+    /// very window, and returns that button.
+    fn client_grab(&self, toplevel: &ToplevelSurface, serial: Serial) -> Option<(WindowId, u32)> {
+        let pointer = self.seat.get_pointer().filter(|p| p.has_grab(serial))?;
+        let start = pointer.grab_start_data()?;
+        let (focus, _) = start.focus?;
+        let surface = toplevel.wl_surface();
+        if !focus.id().same_client_as(&surface.id()) {
+            return None;
+        }
+        Some((self.window_id(surface)?, start.button))
+    }
+
     fn constrain_popup(&self, popup: &PopupSurface) {
         let kind = PopupKind::Xdg(popup.clone());
         let Ok(root) = find_popup_root_surface(&kind) else {
@@ -228,6 +293,9 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        if self.drag.is_some() {
+            return;
+        }
         // The host draws the cursor. Client-supplied cursor surfaces are not
         // forwarded yet and show as the default arrow.
         let window = self.backend.window();

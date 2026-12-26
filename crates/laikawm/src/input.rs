@@ -16,11 +16,24 @@ use wm_core::{Axis as SplitAxis, Command, Direction, WorkspaceId};
 use crate::state::State;
 
 const RESIZE_STEP: i32 = 20;
+// Linux evdev button codes.
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModKey {
     Alt,
     Super,
+}
+
+impl ModKey {
+    /// Held, and not together with the other candidate.
+    fn is_held(self, mods: &ModifiersState) -> bool {
+        match self {
+            ModKey::Alt => mods.alt && !mods.logo,
+            ModKey::Super => mods.logo && !mods.alt,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +48,7 @@ pub enum Action {
     Terminal,
     CloseWindow,
     Mode(KeyMode),
+    CancelDrag,
     Quit,
     /// Consumed without effect (unbound key in a modal mode).
     Nothing,
@@ -66,11 +80,7 @@ fn binding(key: Keysym, mods: &ModifiersState, mod_key: ModKey, mode: KeyMode) -
             _ => Action::Nothing,
         });
     }
-    let (held, other) = match mod_key {
-        ModKey::Alt => (mods.alt, mods.logo),
-        ModKey::Super => (mods.logo, mods.alt),
-    };
-    if !held || other {
+    if !mod_key.is_held(mods) {
         return None;
     }
     if let Some(direction) = direction(key) {
@@ -103,6 +113,10 @@ fn binding(key: Keysym, mods: &ModifiersState, mod_key: ModKey, mode: KeyMode) -
         (Keysym::v, false) => Action::Command(Command::SplitNext {
             axis: Some(SplitAxis::Vertical),
         }),
+        (Keysym::space, true) => Action::Command(Command::ToggleFloating {}),
+        (Keysym::space, false) => Action::Command(Command::FocusOtherLayer {}),
+        (Keysym::m, false) => Action::Command(Command::ToggleMaximized {}),
+        (Keysym::f, false) => Action::Command(Command::ToggleFullscreen {}),
         (Keysym::e, true) => Action::Quit,
         _ => return None,
     })
@@ -126,6 +140,7 @@ impl State {
                 }
             }
             Action::Mode(mode) => self.key_mode = mode,
+            Action::CancelDrag => self.cancel_drag(),
             Action::Quit => self.quit(),
             Action::Nothing => {}
         }
@@ -142,6 +157,7 @@ impl State {
         if focused {
             return;
         }
+        self.cancel_drag();
         self.swallowed_keys.clear();
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
@@ -187,9 +203,12 @@ impl State {
                         None => FilterResult::Forward,
                     };
                 }
-                let action = handle
-                    .raw_latin_sym_or_raw_current_sym()
-                    .and_then(|key| binding(key, mods, state.mod_key, state.key_mode));
+                let key = handle.raw_latin_sym_or_raw_current_sym();
+                let action = if state.drag.is_some() && key == Some(Keysym::Escape) {
+                    Some(Action::CancelDrag)
+                } else {
+                    key.and_then(|key| binding(key, mods, state.mod_key, state.key_mode))
+                };
                 match action {
                     Some(action) => {
                         state.swallowed_keys.push(code);
@@ -215,7 +234,7 @@ impl State {
         let scale = self.output.current_scale().fractional_scale();
         let size: Size<f64, _> = mode.size.to_f64().to_logical(scale);
         let location = event.position_transformed(size.to_i32_ceil());
-        let under = self.surface_under(location);
+        let under = self.surface_under(location).filter(|_| self.drag.is_none());
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(
             self,
@@ -227,18 +246,54 @@ impl State {
             },
         );
         pointer.frame(self);
+        self.update_drag(location);
     }
 
     fn on_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        if event.state() == ButtonState::Pressed
+        let (button, pressed) = (event.button_code(), event.state() == ButtonState::Pressed);
+        if let Some(drag) = &self.drag {
+            let ends = !pressed && button == drag.button;
+            let forward = !pressed && (!ends || drag.client_initiated);
+            if forward {
+                // No client has pointer focus: this only settles the seat.
+                self.send_button::<I>(&event);
+            }
+            if ends {
+                self.finish_drag();
+            }
+            return;
+        }
+        if pressed
             && !pointer.is_grabbed()
             && let Some(window_id) = self.window_at(pointer.current_location())
         {
             self.run(Action::Command(Command::Focus { window_id }));
+            let mods = self
+                .seat
+                .get_keyboard()
+                .map(|k| k.modifier_state())
+                .unwrap_or_default();
+            if self.mod_key.is_held(&mods) && matches!(button, BTN_LEFT | BTN_RIGHT) {
+                if button == BTN_LEFT {
+                    self.start_move(window_id, button, false);
+                } else {
+                    self.start_resize(window_id, button, None);
+                }
+                if self.drag.is_some() {
+                    return;
+                }
+            }
         }
+        self.send_button::<I>(&event);
+    }
+
+    fn send_button<I: InputBackend>(&mut self, event: &I::PointerButtonEvent) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         let serial = SERIAL_COUNTER.next_serial();
         pointer.button(
             self,

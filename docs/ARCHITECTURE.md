@@ -30,7 +30,7 @@ and a failed command changes nothing.
 The tree owns its nodes by value, so cycles and dangling nodes cannot be
 expressed. The property test in `crates/wm-core/tests/scenarios.rs` checks the
 rest: each window in exactly one place, no overlaps, tiles inside the output,
-focus on a visible window.
+focus on a visible window, drop previews equal to drop results.
 
 ## Toplevel lifecycle
 
@@ -44,6 +44,23 @@ focus on a visible window.
 
 A client may lag behind its tile or refuse the size. Drawing is clipped to
 the tile; `client_size` in IPC shows what the client has really drawn.
+
+## Floating, zoom and stacking
+
+`Model::placements` lists visible windows bottom to top; drawing and
+hit-testing both follow that order. Maximized and fullscreen are a *zoom* over
+the workspace, so the window's tile or floating place is never lost.
+
+A floating client has the last word on its size. When it has acknowledged our
+latest configure and drawn something else, `adopt_client_size` takes that
+size into the model.
+
+## Drags
+
+`drag.rs` owns Mod+drag and client-requested move/resize. Clients get no
+pointer events meanwhile. Moving a tile only computes a `DropTarget`;
+`Model::preview` runs the drop on a copy of the model, so the highlight cannot
+differ from the result. The layout changes once, on release.
 
 ## Frames
 

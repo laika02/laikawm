@@ -204,8 +204,9 @@ impl State {
                     "workspace": self.model.workspace_of(*id),
                     "focused": focused == Some(*id),
                     "visible": m.visible,
-                    // Target tile, border included; global logical pixels.
-                    "tile": m.tile,
+                    "kind": m.kind,
+                    // Target, border included; global logical pixels.
+                    "rect": m.rect,
                     // What the client has actually drawn so far.
                     "client_size": { "w": size.w, "h": size.h },
                 })
@@ -214,9 +215,9 @@ impl State {
         let workspaces: Vec<_> = self
             .model
             .workspaces()
-            .map(|(id, tree)| {
+            .map(|(id, tree, floating)| {
                 let active = id == self.model.active_workspace();
-                json!({ "id": id, "active": active, "tree": tree })
+                json!({ "id": id, "active": active, "tree": tree, "floating": floating.iter().map(|(w, _)| w).collect::<Vec<_>>() })
             })
             .collect();
         let mode = self
