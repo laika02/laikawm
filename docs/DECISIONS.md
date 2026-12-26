@@ -81,8 +81,13 @@ Only `tabs.join` creates or extends a group. New windows split beside it, and
 dropping on a tile's centre swaps. Closing the active tab shows the tab used
 before it, rather than moving focus to another tile.
 
+## ADR-14: GPL-3.0-or-later, with a permissive IPC crate
+
+The owner's choice. It permits adapting code from other GPL compositors, with
+attribution. `wm-ipc` is MIT OR Apache-2.0, so any program may use it to talk
+to laikawm. Dependencies are all permissive.
+
 ## Open
 
-- **License:** the owner's decision. Dependencies are all permissive.
 - **Screencast backend** and **XWayland** (Smithay's or xwayland-satellite):
   to be evaluated before M4.

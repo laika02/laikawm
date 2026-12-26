@@ -78,4 +78,5 @@ laikactl subscribe          # one JSON event per line
 [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) ·
 [Specification](PROJECT.md)
 
-No license has been chosen yet.
+GPL-3.0-or-later, see [LICENSE](LICENSE). The `wm-ipc` crate, meant for
+programs that talk to laikawm, is MIT OR Apache-2.0.

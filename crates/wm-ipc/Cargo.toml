@@ -4,6 +4,7 @@ description = "Wire types shared by laikawm and its IPC clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
