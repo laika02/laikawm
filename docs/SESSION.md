@@ -1,6 +1,6 @@
 # Running as a session
 
-**New and untested on hardware.** Keep another way in, such as SSH, for the
+**New, and run on one laptop so far.** Keep another way in, such as SSH, for the
 first start.
 
 ## Starting

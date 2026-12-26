@@ -4,7 +4,8 @@ use wm_core::*;
 const AREA: Rect = Rect { x: 0, y: 0, w: 1000, h: 600 };
 
 fn model() -> Model {
-    let mut m = Model::new(LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5 });
+    let mut m =
+        Model::new(LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5, manual: false });
     m.add_output("A", AREA);
     m
 }
@@ -30,30 +31,95 @@ fn dwindle_alternates_by_shape() {
     assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
 }
 
+/// A chosen direction belongs to the window, until it is changed.
 #[test]
-fn split_next_applies_once() {
+fn chosen_split_stays_with_its_window() {
     let mut m = model();
-    m.add_window();
+    let a = m.add_window();
     m.apply(&Command::SplitNext { axis: Some(Axis::Vertical) }).unwrap();
+    for _ in 0..2 {
+        let b = m.add_window();
+        assert_eq!(rect(&m, b), Rect::new(0, 300, 1000, 300));
+        // Other windows are not affected.
+        let c = m.add_window();
+        assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
+        m.remove_window(c);
+        m.remove_window(b);
+        assert_eq!(m.focused(), Some(a));
+    }
+    m.apply(&Command::SplitNext { axis: None }).unwrap();
     let b = m.add_window();
-    assert_eq!(rect(&m, b), Rect::new(0, 300, 1000, 300));
-    let c = m.add_window();
-    assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
+    assert_eq!(rect(&m, b), Rect::new(500, 0, 500, 600));
 }
 
 #[test]
 fn toggled_split_goes_the_other_way() {
     let mut m = model();
-    m.add_window();
     let toggle = |m: &mut Model| m.apply(&Command::ToggleSplitNext {}).unwrap();
+    // On an empty workspace, it is about the first window.
     toggle(&mut m);
+    m.add_window();
     let b = m.add_window();
     assert_eq!(rect(&m, b), Rect::new(0, 300, 1000, 300));
-    // Twice is back to normal.
     toggle(&mut m);
     toggle(&mut m);
     let c = m.add_window();
     assert_eq!(rect(&m, c), Rect::new(500, 300, 500, 300));
+}
+
+fn manual(gap: i32) -> Model {
+    let mut m =
+        Model::new(LayoutParams { gap_inner: gap, gap_outer: 0, split_ratio: 0.5, manual: true });
+    m.add_output("A", AREA);
+    m
+}
+
+#[test]
+fn manual_layout_fills_rows_evenly() {
+    let mut m = manual(20);
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    assert_eq!([a, b, c].map(|w| rect(&m, w).w), [320; 3]);
+    assert_eq!([a, b, c].map(|w| rect(&m, w).x), [0, 340, 680]);
+    // A column inside the row, which then goes on downwards by itself.
+    m.apply(&Command::ToggleSplitNext {}).unwrap();
+    let (d, e) = (m.add_window(), m.add_window());
+    assert_eq!([c, d, e].map(|w| rect(&m, w).x), [680; 3]);
+    let heights = [c, d, e].map(|w| rect(&m, w).h);
+    assert!(heights.iter().all(|h| (186..=188).contains(h)), "{heights:?}");
+    m.remove_window(d);
+    // Shares are measured in whole pixels, so they can be one off.
+    let heights = [c, e].map(|w| rect(&m, w).h);
+    assert!(heights.iter().all(|h| (289..=291).contains(h)), "{heights:?}");
+    m.remove_window(b);
+    let widths = [a, c].map(|w| rect(&m, w).w);
+    assert!(widths.iter().all(|w| (489..=491).contains(w)), "{widths:?}");
+}
+
+#[test]
+fn manual_layout_keeps_proportions() {
+    let mut m = manual(0);
+    let (a, b) = (m.add_window(), m.add_window());
+    m.apply(&Command::Resize { direction: Direction::Right, amount: 250 }).unwrap();
+    assert_eq!([a, b].map(|w| rect(&m, w).w), [750, 250]);
+    let c = m.add_window();
+    assert_eq!([a, b, c].map(|w| rect(&m, w).w), [500, 167, 333]);
+    m.remove_window(c);
+    assert_eq!([a, b].map(|w| rect(&m, w).w), [750, 250]);
+}
+
+#[test]
+fn focus_returns_to_the_neighbour_used_last() {
+    let mut m = model();
+    let (a, top, bottom) = (m.add_window(), m.add_window(), m.add_window());
+    let go = |m: &mut Model, direction| {
+        m.apply(&Command::FocusDirection { direction }).unwrap();
+        m.focused().unwrap()
+    };
+    for last in [bottom, top] {
+        focus(&mut m, last);
+        assert_eq!(go(&mut m, Direction::Left), a);
+        assert_eq!(go(&mut m, Direction::Right), last);
+    }
 }
 
 #[test]
@@ -177,7 +243,7 @@ fn swap_keeps_ratios_and_move_restructures() {
 #[test]
 fn edge_insertion_ignores_tile_shape() {
     let ids: Vec<_> = (1..=4).map(WindowId).collect();
-    let p = LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5 };
+    let p = LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5, manual: false };
     let mut t = Tree::default();
     t.insert(ids[0], None, None, AREA, &p);
     assert!(t.insert_beside(ids[1], ids[0], Direction::Up, 0.5));
@@ -752,8 +818,8 @@ const SCREENS: [(&str, Rect); 3] = [
 
 proptest! {
     #[test]
-    fn invariants_hold(ops in proptest::collection::vec(op(), 1..60)) {
-        let params = LayoutParams { gap_inner: 2, gap_outer: 4, split_ratio: 0.5 };
+    fn invariants_hold(manual in any::<bool>(), ops in proptest::collection::vec(op(), 1..60)) {
+        let params = LayoutParams { gap_inner: 2, gap_outer: 4, split_ratio: 0.5, manual };
         let mut m = Model::new(params);
         m.add_output(SCREENS[0].0, SCREENS[0].1);
         let mut open: Vec<WindowId> = Vec::new();

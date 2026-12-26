@@ -495,6 +495,16 @@ impl Source<'_> {
                         match n.name().value() {
                             "gap-inner" => config.layout.gap_inner = self.int(n, 0, 500)?,
                             "gap-outer" => config.layout.gap_outer = self.int(n, 0, 500)?,
+                            "mode" => {
+                                config.layout.manual = match self.string(n)? {
+                                    "dwindle" => false,
+                                    "manual" => true,
+                                    _ => {
+                                        let m = "'mode' needs \"dwindle\" or \"manual\"";
+                                        return Err(self.error(n, m));
+                                    }
+                                };
+                            }
                             "split-ratio" => {
                                 let what = "a number from 0.1 to 0.9";
                                 let ratio = self.one(n, what)?.as_float();
@@ -632,11 +642,28 @@ impl Source<'_> {
     }
 
     fn include(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
-        let target = Path::new(self.string(node)?);
+        let what = "a file name, and at most optional=#true";
+        let (mut name, mut optional) = (None, false);
+        for entry in node.entries() {
+            match (entry.name().map(|n| n.value()), entry.value()) {
+                (None, KdlValue::String(s)) if name.is_none() => name = Some(s.as_str()),
+                (Some("optional"), KdlValue::Bool(value)) => optional = *value,
+                _ => return Err(self.error(node, format!("'include' needs {what}"))),
+            }
+        }
+        let Some(name) = name else {
+            return Err(self.error(node, format!("'include' needs {what}")));
+        };
+        let target = Path::new(name);
         let target = match (target.strip_prefix("~"), std::env::var_os("HOME")) {
             (Ok(rest), Some(home)) => Path::new(&home).join(rest),
             _ => self.path.parent().unwrap_or(Path::new("")).join(target),
         };
+        if optional && !target.exists() {
+            // Watched all the same, so that it counts once it appears.
+            config.files.push(target);
+            return Ok(());
+        }
         let real = target
             .canonicalize()
             .map_err(|e| self.error(node, format!("cannot include {}: {e}", target.display())))?;

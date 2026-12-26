@@ -7,6 +7,10 @@
 // Changes take effect when you save. docs/CONFIGURATION.md has the details.
 
 layout {
+    // "dwindle" splits tiles along their longer side. With "manual", new
+    // windows continue the row or column they are opened from, sharing it
+    // equally, until "split" turns that tile the other way.
+    mode "dwindle"
     gap-inner 6
     gap-outer 8
     split-ratio 0.5

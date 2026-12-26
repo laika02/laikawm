@@ -17,11 +17,14 @@ pub struct LayoutParams {
     pub gap_outer: i32,
     /// Share of the split given to the first (left/top) child.
     pub split_ratio: f64,
+    /// New windows continue the row or column they are opened from, in equal
+    /// shares, instead of dwindling by the shape of the tile.
+    pub manual: bool,
 }
 
 impl Default for LayoutParams {
     fn default() -> Self {
-        Self { gap_inner: 6, gap_outer: 8, split_ratio: 0.5 }
+        Self { gap_inner: 6, gap_outer: 8, split_ratio: 0.5, manual: false }
     }
 }
 
@@ -185,6 +188,71 @@ impl Node {
         }
     }
 
+    /// Whether only splits along `axis` lie between this node and a window.
+    fn is_row_of(&self, id: WindowId, axis: Axis) -> bool {
+        match self {
+            Node::Split(s) => {
+                let child = if s.first.contains(id) { &s.first } else { &s.second };
+                s.axis == axis && child.is_row_of(id, axis)
+            }
+            tile => tile.contains(id),
+        }
+    }
+
+    /// The largest row (or column) a window is a direct part of, and its
+    /// length.
+    fn row_of(
+        &mut self,
+        id: WindowId,
+        axis: Axis,
+        area: Rect,
+        gap: i32,
+    ) -> Option<(&mut Node, i32)> {
+        if self.is_row_of(id, axis) {
+            return Some((self, area.length(axis)));
+        }
+        let Node::Split(s) = self else { return None };
+        let (a, b) = s.divide(area, gap);
+        if s.first.contains(id) {
+            s.first.row_of(id, axis, a, gap)
+        } else {
+            s.second.row_of(id, axis, b, gap)
+        }
+    }
+
+    /// The parts of a row in order: whether `id` has the part to itself, and
+    /// its length.
+    fn parts(&self, id: WindowId, axis: Axis, len: i32, gap: i32, out: &mut Vec<(bool, f64)>) {
+        match self {
+            Node::Split(s) if s.axis == axis => {
+                // Only lengths along the axis matter here.
+                let (a, b) = s.divide(Rect::new(0, 0, len, len), gap);
+                s.first.parts(id, axis, a.length(axis), gap, out);
+                s.second.parts(id, axis, b.length(axis), gap, out);
+            }
+            Node::Split(_) => out.push((false, len as f64)),
+            tile => out.push((tile.contains(id), len as f64)),
+        }
+    }
+
+    /// Gives the parts of a row these lengths. `None` marks one about to go.
+    fn set_parts(
+        &mut self,
+        axis: Axis,
+        gap: i32,
+        lengths: &mut impl Iterator<Item = Option<f64>>,
+    ) -> Option<f64> {
+        let Node::Split(s) = self else { return lengths.next().flatten() };
+        if s.axis != axis {
+            return lengths.next().flatten();
+        }
+        let first = s.first.set_parts(axis, gap, lengths);
+        let second = s.second.set_parts(axis, gap, lengths);
+        let (Some(a), Some(b)) = (first, second) else { return first.or(second) };
+        s.ratio = (a / (a + b)).clamp(0.001, 0.999);
+        Some(a + b + gap as f64)
+    }
+
     /// Moves the divider nearest to `id` that bounds it on the side given by
     /// `after` (true: right/bottom boundary, false: left/top boundary).
     fn move_boundary(
@@ -285,6 +353,54 @@ impl Tree {
             Axis::Vertical => Direction::Down,
         };
         self.insert_beside(new, target, side, params.split_ratio);
+    }
+
+    /// The direction of the split a window's tile is directly part of.
+    pub fn split_around(&self, id: WindowId) -> Option<Axis> {
+        fn walk(node: &Node, id: WindowId) -> Option<Axis> {
+            let Node::Split(s) = node else { return None };
+            let child = if s.first.contains(id) { &s.first } else { &s.second };
+            walk(child, id).or(Some(s.axis))
+        }
+        self.root.as_ref().filter(|r| r.contains(id)).and_then(|r| walk(r, id))
+    }
+
+    /// Changes the lengths in the row around a tile that was just inserted
+    /// (`joining`) or is about to be removed. A new tile gets an equal
+    /// share; the others keep their proportions.
+    pub(crate) fn share_row(
+        &mut self,
+        id: WindowId,
+        joining: bool,
+        area: Rect,
+        params: &LayoutParams,
+    ) {
+        let Some(axis) = self.split_around(id) else { return };
+        let (area, gap) = (area.inset(params.gap_outer), params.gap_inner);
+        let root = self.root.as_mut();
+        let Some((row, length)) = root.and_then(|r| r.row_of(id, axis, area, gap)) else {
+            return;
+        };
+        let mut parts = Vec::new();
+        row.parts(id, axis, length, gap, &mut parts);
+        let Some(own) = parts.iter().position(|(own, _)| *own) else { return };
+        if joining && own > 0 {
+            // The tile it was split from had this space, and the gap.
+            parts[own - 1].1 += parts[own].1 + gap as f64;
+        }
+        let count = if joining { parts.len() } else { parts.len() - 1 };
+        let space = length as f64 - (count as f64 - 1.0) * gap as f64;
+        let share = if joining { space / count as f64 } else { 0.0 };
+        let others: f64 = parts.iter().filter(|(own, _)| !own).map(|(_, len)| len).sum();
+        if others <= 0.0 || space <= 0.0 {
+            return;
+        }
+        let factor = (space - share) / others;
+        let lengths = parts.iter().map(|(own, len)| match own {
+            true => joining.then_some(share),
+            false => Some(len * factor),
+        });
+        row.set_parts(axis, gap, &mut lengths.collect::<Vec<_>>().into_iter());
     }
 
     /// Forces `new` against one edge of `target`. Returns false, changing
@@ -418,8 +534,8 @@ impl Tree {
         true
     }
 
-    /// The tile next to `from` in `dir`: nearest first, then the longest
-    /// shared edge, then topmost/leftmost. Never wraps.
+    /// The tile next to `from` in `dir`: the one with the longest shared
+    /// edge, then topmost/leftmost. Never wraps.
     pub fn neighbor(
         &self,
         from: WindowId,
@@ -427,15 +543,28 @@ impl Tree {
         area: Rect,
         params: &LayoutParams,
     ) -> Option<WindowId> {
+        self.neighbors(from, dir, area, params).first().copied()
+    }
+
+    /// All tiles directly next to `from` in `dir`, longest shared edge first.
+    pub fn neighbors(
+        &self,
+        from: WindowId,
+        dir: Direction,
+        area: Rect,
+        params: &LayoutParams,
+    ) -> Vec<WindowId> {
         let tiles = self.layout(area, params);
-        let origin = self.rect_of(from, area, params)?;
+        let Some(origin) = self.rect_of(from, area, params) else {
+            return Vec::new();
+        };
         let across = match dir.axis() {
             Axis::Horizontal => Axis::Vertical,
             Axis::Vertical => Axis::Horizontal,
         };
         let (start, end) = origin.span(dir.axis());
         let (lo, hi) = origin.span(across);
-        tiles
+        let mut found: Vec<_> = tiles
             .iter()
             .filter(|(w, _)| !self.same_tile(from, *w))
             .filter_map(|(w, r)| {
@@ -445,8 +574,11 @@ impl Tree {
                 let overlap = h.min(hi) - l.max(lo);
                 (distance >= 0 && overlap > 0).then_some(((distance, -overlap, l), *w))
             })
-            .min_by_key(|(key, _)| *key)
-            .map(|(_, w)| w)
+            .collect();
+        found.sort_by_key(|(key, _)| *key);
+        let nearest = found.first().map(|((distance, ..), _)| *distance);
+        found.retain(|((distance, ..), _)| Some(*distance) == nearest);
+        found.into_iter().map(|(_, w)| w).collect()
     }
 
     /// Moves a divider physically towards `dir` by up to `amount` pixels.

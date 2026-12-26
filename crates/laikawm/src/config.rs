@@ -122,10 +122,15 @@ impl State {
         let config = result?;
         self.model.set_params(config.layout);
         self.model.set_cross_outputs(config.focus_crosses_outputs);
-        self.settings.current = config;
+        let old = std::mem::replace(&mut self.settings.current, config);
         self.settings.resolve_binds();
         let new = &self.settings.current;
-        self.cursors = Cursors::new(new.cursor_theme.as_deref(), new.cursor_size);
+        if (&new.cursor_theme, new.cursor_size) != (&old.cursor_theme, old.cursor_size) {
+            self.cursors = Cursors::new(new.cursor_theme.as_deref(), new.cursor_size);
+        }
+        // A new theme is no reason to look for displays, which takes a while.
+        let hardware =
+            (&new.outputs, &new.touchpad, &new.mouse) != (&old.outputs, &old.touchpad, &old.mouse);
         self.refresh_looks();
         self.stop_repeat();
         if self.mode.is_some() && !self.settings.binds.contains_key(&self.mode) {
@@ -133,9 +138,12 @@ impl State {
         }
         self.watch_config();
         self.sync();
-        // These also start damage tracking afresh, for changed styles.
-        if self.backend.is_native() {
+        // Either way damage tracking starts afresh, for changed styles.
+        if hardware {
             self.reconfigure_hardware();
+        }
+        if let Some(native) = self.backend.native() {
+            native.redraw_fully();
         } else {
             self.arrange_nested_outputs();
         }

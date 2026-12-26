@@ -3,8 +3,8 @@
 A minimal Wayland compositor in Rust with a persistent dwindle layout.
 
 **Status: early development.** It runs as a window inside another Wayland
-session, where it is tested, and on a text console, where it is new and so far
-**untested on real hardware**. [STATUS.md](STATUS.md) says exactly what works.
+session, where it is tested, and on a text console, where it is new and has
+run on **one laptop** so far. [STATUS.md](STATUS.md) says exactly what works.
 
 ## Try it
 

@@ -241,6 +241,7 @@ struct Workspace {
     /// Most recently focused last. Holds exactly the workspace's windows.
     /// In a group of tabs, the latest is the active one.
     history: Vec<WindowId>,
+    /// How the first tile here will be split. Without tiles only.
     next_split: Option<Axis>,
     zoom: Option<(WindowId, Zoom)>,
 }
@@ -291,11 +292,10 @@ impl Workspace {
         }
     }
 
-    fn insert_tiled(&mut self, id: WindowId, area: Rect, params: &LayoutParams) {
-        let axis = self.next_split.take();
-        // Split the last focused tile, even if a floating window has focus.
-        let target = self.history.iter().rev().find(|w| self.tree.contains(**w)).copied();
-        self.tree.insert(id, target, axis, area, params);
+    /// The tile a new window splits: the last focused one, even if a
+    /// floating window has focus.
+    fn split_target(&self) -> Option<WindowId> {
+        self.history.iter().rev().find(|w| self.tree.contains(**w)).copied()
     }
 
     /// Takes a window out, returning its floating geometry if it had one.
@@ -412,6 +412,8 @@ pub struct Model {
     recent: Vec<WorkspaceId>,
     /// Whether directional focus continues on the next output.
     cross_outputs: bool,
+    /// Chosen split directions of windows, kept until changed.
+    splits: BTreeMap<WindowId, Axis>,
     /// Last floating geometry of windows that are now tiled.
     remembered: BTreeMap<WindowId, Rect>,
     /// Hidden scratchpad windows, next to be shown first.
@@ -439,6 +441,7 @@ impl Model {
             workspaces: BTreeMap::from([(workspace, Workspace::on(id))]),
             recent: vec![workspace],
             cross_outputs: true,
+            splits: BTreeMap::new(),
             remembered: BTreeMap::new(),
             scratchpad: Vec::new(),
             scratch_shown: BTreeSet::new(),
@@ -801,9 +804,8 @@ impl Model {
     /// window is fullscreen, the new one goes behind it without focus.
     pub fn add_window(&mut self) -> WindowId {
         let id = self.new_id();
-        let (area, params) = (self.area(), self.params);
+        self.insert_tiled(self.active_workspace(), id);
         let ws = self.current_mut();
-        ws.insert_tiled(id, area, &params);
         if matches!(ws.zoom, Some((_, Zoom::Fullscreen))) {
             ws.history.insert(0, id);
         } else {
@@ -836,7 +838,47 @@ impl Model {
         id
     }
 
+    /// Which way a tile will be split if nobody chose a direction.
+    fn default_split(&self, workspace: WorkspaceId, target: Option<WindowId>) -> Axis {
+        let area = self.area_of(workspace);
+        let tree = self.workspaces.get(&workspace).map(|ws| &ws.tree);
+        let around = target.and_then(|t| tree?.split_around(t)).filter(|_| self.params.manual);
+        let tile = target.filter(|_| !self.params.manual);
+        let rect = tile.and_then(|t| tree?.rect_of(t, area, &self.params)).unwrap_or(area);
+        let by_shape = if rect.w >= rect.h { Axis::Horizontal } else { Axis::Vertical };
+        around.unwrap_or(by_shape)
+    }
+
+    fn insert_tiled(&mut self, workspace: WorkspaceId, id: WindowId) {
+        let (area, params) = (self.area_of(workspace), self.params);
+        let target = self.workspaces.get(&workspace).and_then(Workspace::split_target);
+        let chosen = target.and_then(|t| self.splits.get(&t)).copied();
+        let axis = chosen.unwrap_or_else(|| self.default_split(workspace, target));
+        let ws = self.workspace_mut(workspace);
+        let next = ws.next_split.take();
+        ws.tree.insert(id, target, Some(axis), area, &params);
+        if params.manual {
+            ws.tree.share_row(id, true, area, &params);
+        }
+        if let Some(axis) = next {
+            self.splits.insert(id, axis);
+        }
+    }
+
+    /// Before a window leaves its tile: lets the rest of its row share the
+    /// space, rather than one neighbour getting all of it.
+    fn make_way(&mut self, id: WindowId) {
+        let params = self.params;
+        let Some(workspace) = self.workspace_of(id).filter(|_| params.manual) else { return };
+        let area = self.area_of(workspace);
+        let ws = self.workspace_mut(workspace);
+        if ws.tree.tabs_of(id).is_none() {
+            ws.tree.share_row(id, false, area, &params);
+        }
+    }
+
     pub fn remove_window(&mut self, id: WindowId) -> bool {
+        self.make_way(id);
         if let Some(ws) = self.workspaces.values_mut().find(|ws| ws.contains(id)) {
             ws.remove(id);
         } else if self.is_in_scratchpad(id) {
@@ -845,6 +887,7 @@ impl Model {
             return false;
         }
         self.remembered.remove(&id);
+        self.splits.remove(&id);
         self.sticky.remove(&id);
         self.scratch_shown.remove(&id);
         self.settle();
@@ -959,8 +1002,12 @@ impl Model {
         let changed = match *command {
             Command::Focus { window_id } => self.focus(window_id)?,
             Command::FocusDirection { direction } => {
-                let within = self.with_neighbor(direction, |ws, _, other, _| {
-                    ws.touch(other);
+                let (area, params) = (self.area(), self.params);
+                let within = self.with_neighbor(direction, |ws, id, nearest, _| {
+                    // Of several, go back to the one used last.
+                    let beside = ws.tree.neighbors(id, direction, area, &params);
+                    let last = ws.history.iter().rev().find(|w| beside.contains(w)).copied();
+                    ws.touch(last.unwrap_or(nearest));
                     true
                 });
                 within || (self.cross_outputs && self.focus_output_beside(direction))
@@ -1001,9 +1048,7 @@ impl Model {
             Command::MoveEdge { window_id, edge, delta } => {
                 self.move_edge(window_id, edge, delta)?
             }
-            Command::SplitNext { axis } => {
-                std::mem::replace(&mut self.current_mut().next_split, axis) != axis
-            }
+            Command::SplitNext { axis } => self.choose_split(axis),
             Command::ToggleSplitNext {} => self.toggle_split_next(),
             Command::SelectWorkspace { workspace } => self.select(workspace)?,
             Command::NextWorkspace {} => self.select_beside(true)?,
@@ -1287,18 +1332,21 @@ impl Model {
             return false;
         };
         let remembered = self.remembered.remove(&id);
+        let workspace = self.active_workspace();
         let ws = self.current_mut();
         // Whichever window is zoomed, the result should be visible.
         ws.zoom = None;
         if let Some(rect) = ws.float(id) {
             ws.floating.retain(|(w, _)| *w != id);
-            ws.insert_tiled(id, area, &params);
+            self.insert_tiled(workspace, id);
             self.remembered.insert(id, rect);
             self.sticky.remove(&id);
             self.scratch_shown.remove(&id);
         } else {
             let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
             let rect = remembered.unwrap_or_else(|| default_float(tile));
+            self.make_way(id);
+            let ws = self.current_mut();
             ws.untile(id);
             ws.floating.push((id, bring(rect, area)));
         }
@@ -1306,14 +1354,25 @@ impl Model {
     }
 
     fn toggle_split_next(&mut self) -> bool {
-        let (area, params) = (self.area(), self.params);
-        let ws = self.current_mut();
-        if ws.next_split.take().is_none() {
-            let target = ws.history.iter().rev().find(|w| ws.tree.contains(**w));
-            let tile = target.and_then(|id| ws.tree.rect_of(*id, area, &params)).unwrap_or(area);
-            ws.next_split = Some(if tile.w >= tile.h { Axis::Vertical } else { Axis::Horizontal });
-        }
-        true
+        let ws = self.current();
+        let target = ws.split_target();
+        let chosen = target.map_or(ws.next_split, |t| self.splits.get(&t).copied());
+        let default = self.default_split(self.active_workspace(), target);
+        let axis = match chosen.unwrap_or(default) {
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => Axis::Horizontal,
+        };
+        self.choose_split(Some(axis).filter(|axis| *axis != default))
+    }
+
+    /// Sets which way the focused tile is split by new windows, from now on.
+    fn choose_split(&mut self, axis: Option<Axis>) -> bool {
+        let old = match (self.current().split_target(), axis) {
+            (Some(id), Some(axis)) => self.splits.insert(id, axis),
+            (Some(id), None) => self.splits.remove(&id),
+            (None, axis) => std::mem::replace(&mut self.current_mut().next_split, axis),
+        };
+        old != axis
     }
 
     fn select_beside(&mut self, next: bool) -> Result<bool, CommandError> {
@@ -1365,6 +1424,8 @@ impl Model {
         let remembered = self.remembered.remove(&id);
         let ws = self.current_mut();
         let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
+        self.make_way(id);
+        let ws = self.current_mut();
         let float = ws.remove(id).or(remembered).unwrap_or_else(|| default_float(tile));
         self.scratch_shown.remove(&id);
         self.sticky.remove(&id);
@@ -1499,17 +1560,19 @@ impl Model {
         let Some(source) = self.workspace_of(id).filter(|source| *source != workspace) else {
             return false;
         };
-        let params = self.params;
         let (from, area) = (self.area_of(source), self.area_of(workspace));
         // Being sent to one workspace contradicts being on all of them.
         self.sticky.remove(&id);
+        self.make_way(id);
         let float = self.workspaces.get_mut(&source).and_then(|ws| ws.remove(id));
-        let ws = self.workspace_mut(workspace);
         match float {
-            Some(rect) => ws.floating.push((id, carry(rect, from, area))),
-            None => ws.insert_tiled(id, area, &params),
+            Some(rect) => {
+                let rect = carry(rect, from, area);
+                self.workspace_mut(workspace).floating.push((id, rect));
+            }
+            None => self.insert_tiled(workspace, id),
         }
-        ws.touch(id);
+        self.workspace_mut(workspace).touch(id);
         true
     }
 }

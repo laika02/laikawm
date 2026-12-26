@@ -16,6 +16,7 @@ from harness import Gtk, center, main, rect_of, step, wait
 
 CONFIG = """
 include "gaps.kdl"
+include "theme.kdl" optional=#true
 appearance { border { width 4; focused "#00ff00"; unfocused "#0000ff"; }; }
 input { keyboard { repeat-delay 100; repeat-rate 50; }; }
 spawn-at-startup "touch" "started"
@@ -74,6 +75,19 @@ def config(t):
     t.configure(gaps(50), "gaps.kdl")
     wait("live change", lambda: t.windows()[0]["rect"]["x"] == 50)
     step("editing an included file takes effect at once")
+
+    # The way a wallpaper picker would: written aside, then moved into place.
+    theme = t.work / ".config/laikawm/theme.kdl"
+    theme = theme if theme.parent.exists() else next(t.work.rglob("gaps.kdl")).with_name("theme.kdl")
+    for color in ["#ff8800", "#0088ff"]:
+        aside = theme.with_suffix(".new")
+        aside.write_text(f'appearance {{ background "{color}"; }}')
+        aside.rename(theme)
+        rgb = tuple(bytes.fromhex(color[1:]))
+        wait("theme", lambda: t.screenshot("theme")(5, 5) == rgb)
+    theme.unlink()
+    wait("no theme", lambda: t.screenshot("theme")(5, 5) != rgb)
+    step("a theme file may appear, be replaced and vanish")
 
     bad = CONFIG + "\nlayout { gap-outer 5; nonsense 1; }\n"
     before = bad[: bad.index("nonsense")]

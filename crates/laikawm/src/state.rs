@@ -4,12 +4,14 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
     os::unix::net::UnixStream,
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command as Process},
     sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow};
+use nix::sys::signal::SigSet;
 use smithay::{
     backend::{
         egl::EGLDevice,
@@ -874,6 +876,11 @@ impl State {
             command.env_remove("DISPLAY");
         }
         command.env_remove("SWAYSOCK").env_remove("I3SOCK");
+        // We block the signals that the event loop reads, and children would
+        // inherit that: a terminal could not tell that its shell has ended.
+        let unblock = || SigSet::empty().thread_set_mask().map_err(Into::into);
+        // SAFETY: only makes one async-signal-safe system call.
+        unsafe { command.pre_exec(unblock) };
         let child = command.stdin(std::process::Stdio::null()).spawn()?;
         let pid = child.id();
         self.children.push(child);

@@ -70,7 +70,7 @@ def scenario(t):
     step("keyboard and pointer reach it")
 
     t.user.click(cx, cy, 0x111)
-    wait("menu", lambda: t.screenshot("menu")(cx + 40, cy + 12) == (255, 0, 0))
+    wait("menu", lambda: t.screenshot("menu")(cx + 70, cy + 12) == (255, 0, 0))
     t.user.click(cx + 40, cy + 12)
     assert app.stdout.readline() == "item\n"
     step("its menus open at the pointer and work")

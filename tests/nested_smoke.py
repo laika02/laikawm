@@ -110,6 +110,19 @@ def scenario(t):
     t.settled(1)
     step("Mod+Q closes a window and its sibling takes the space")
 
+    t.user.press("alt", "enter")
+    t.settled(2)
+    # Terminals wait for SIGCHLD, which children must not inherit as blocked.
+    newest = subprocess.check_output(["pgrep", "-n", "-P", str(t.wm.pid)], text=True).strip()
+    status = pathlib.Path(f"/proc/{newest}/status").read_text()
+    blocked = int(status.split("SigBlk:")[1].split()[0], 16)
+    assert not blocked & 1 << (signal.SIGCHLD - 1), f"{blocked:x}"
+    # The shell must be up before it can read this.
+    time.sleep(0.5)
+    t.user.type("exit")
+    t.settled(1)
+    step("typing exit closes the terminal")
+
     pid = int(subprocess.check_output(["pgrep", "-n", "-P", str(t.wm.pid)]))
     os.kill(pid, signal.SIGKILL)
     wait("killed client to vanish", lambda: not t.windows())

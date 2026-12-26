@@ -210,6 +210,14 @@ impl Native {
         }
     }
 
+    /// Draws everything again, whether it seems to have changed or not.
+    pub fn redraw_fully(&mut self) {
+        for monitor in self.monitors.values_mut() {
+            monitor.drm.reset_buffers();
+            monitor.wanted = true;
+        }
+    }
+
     pub fn change_vt(&mut self, number: i32) {
         if let Err(e) = self.session.change_vt(number) {
             tracing::warn!("switching to virtual terminal {number}: {e}");

@@ -15,7 +15,7 @@ use smithay::{
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
-    utils::{IsAlive, Logical, Physical, Point, Scale, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Scale, Size, Transform},
     wayland::compositor::with_states,
 };
 use xcursor::{CursorTheme, parser::parse_xcursor};
@@ -25,7 +25,20 @@ use crate::{render::Element, state::State};
 struct Image {
     buffer: MemoryRenderBuffer,
     /// In pixels of the image.
+    size: Size<i32, Physical>,
     hotspot: Point<i32, Physical>,
+    /// The cursor size it is meant for. The image itself is often larger.
+    nominal: u32,
+}
+
+impl Image {
+    /// Its size, and its hotspot on the screen, when shown as a cursor of
+    /// `size` logical pixels.
+    fn fit(&self, size: u32, scale: f64) -> (Size<i32, Logical>, Point<i32, Physical>) {
+        let factor = size as f64 / self.nominal.max(1) as f64;
+        let shown = self.size.to_f64().to_logical(1.0).upscale(factor).to_i32_round();
+        (shown, self.hotspot.to_f64().upscale(factor * scale).to_i32_round())
+    }
 }
 
 /// Named cursors, loaded from the theme when first needed.
@@ -49,7 +62,8 @@ fn from_theme(theme: &CursorTheme, icon: CursorIcon, pixels: u32) -> Option<Imag
     let bytes = &image.pixels_rgba;
     let buffer =
         MemoryRenderBuffer::from_slice(bytes, Fourcc::Abgr8888, size, 1, Transform::Normal, None);
-    Some(Image { buffer, hotspot: (image.xhot as i32, image.yhot as i32).into() })
+    let hotspot = (image.xhot as i32, image.yhot as i32).into();
+    Some(Image { buffer, size: size.into(), hotspot, nominal: image.size })
 }
 
 /// A plain arrow, for systems without any cursor theme.
@@ -68,7 +82,7 @@ fn drawn() -> Image {
     let format = Fourcc::Abgr8888;
     let buffer =
         MemoryRenderBuffer::from_slice(&pixels, format, (N, N), 1, Transform::Normal, None);
-    Image { buffer, hotspot: (0, 0).into() }
+    Image { buffer, size: (N, N).into(), hotspot: (0, 0).into(), nominal: N as u32 }
 }
 
 impl Cursors {
@@ -145,15 +159,17 @@ impl State {
         if let CursorImageStatus::Named(icon) = self.cursor
             && self.backend.is_native()
         {
+            let size = self.cursors.size;
             let image = self.cursors.get(icon, scale.x);
-            let at = at.to_i32_round() - image.hotspot;
+            let (shown, hotspot) = image.fit(size, scale.x);
+            let at = at.to_i32_round() - hotspot;
             let element = MemoryRenderBufferRenderElement::from_buffer(
                 self.backend.renderer(),
                 at.to_f64(),
                 &image.buffer,
                 None,
                 None,
-                None,
+                Some(shown),
                 Kind::Cursor,
             );
             match element {
@@ -175,5 +191,24 @@ impl State {
         }
         self.cursor = image;
         self.queue_redraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursors_keep_their_size_at_any_scale() {
+        // The drawn arrow is an image for size 24.
+        let mut image = drawn();
+        image.hotspot = (4, 2).into();
+        assert_eq!(image.fit(24, 1.0), ((24, 24).into(), (4, 2).into()));
+        assert_eq!(image.fit(24, 2.0), ((24, 24).into(), (8, 4).into()));
+        // One made for twice the size, as is picked at scale 2.
+        image.nominal = 48;
+        image.size = (48, 48).into();
+        assert_eq!(image.fit(24, 2.0), ((24, 24).into(), (4, 2).into()));
+        assert_eq!(image.fit(48, 1.0), ((48, 48).into(), (4, 2).into()));
     }
 }

@@ -16,4 +16,7 @@
 - Screen lock, screenshots, X11 programs through xwayland-satellite,
   workspace buttons in bars, input methods, idle notification.
 - Rounded corners, shadows, dimming and opacity.
+- `layout { mode "manual"; }`: rows and columns as in Sway. A chosen split
+  direction now stays with its window, and directional focus returns to the
+  neighbour used last.
 - JSON-RPC IPC with event subscriptions, and the `laikactl` command.

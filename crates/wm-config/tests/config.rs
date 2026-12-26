@@ -121,6 +121,20 @@ fn includes_merge_in_order() {
 }
 
 #[test]
+fn optional_includes_may_be_missing() {
+    let dir = Dir::new("optional");
+    let text = "layout { gap-inner 2; }\ninclude \"theme.kdl\" optional=#true";
+    let config = dir.load(text).unwrap();
+    assert_eq!(config.layout.gap_inner, 2);
+    assert!(config.files.iter().any(|f| f.ends_with("theme.kdl")), "still watched");
+    fs::write(dir.0.join("theme.kdl"), "layout { gap-inner 3; }").unwrap();
+    assert_eq!(dir.load(text).unwrap().layout.gap_inner, 3);
+    fs::write(dir.0.join("theme.kdl"), "layout { nope 3; }").unwrap();
+    assert!(dir.load(text).is_err(), "mistakes still count");
+    assert!(dir.load("include \"theme.kdl\" maybe=#true").is_err());
+}
+
+#[test]
 fn rules_combine_and_later_ones_win() {
     let dir = Dir::new("rules");
     let config = dir

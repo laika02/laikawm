@@ -25,11 +25,31 @@ starts, the built-in configuration is used.
 
 `spawn-at-startup` runs only at startup.
 
+## Themes from other programs
+
+Let the program write a file of its own and include it last, so that it wins:
+
+```kdl
+include "theme.kdl" optional=#true
+```
+
+```kdl
+appearance {
+    background "#101418"
+    border { focused "#89aabb"; unfocused "#353c46"; urgent "#e0af68"; }
+    tabs { active "#89aabb"; inactive "#353c46"; }
+}
+```
+
+Write it under another name in the same directory and rename it into place;
+otherwise a half-written file may be read. Changes show about 0.1 s later. A
+file with a mistake leaves the old colors; `laikactl config validate` finds it.
+
 ## Settings
 
 | Block | Settings |
 |---|---|
-| `layout` | `gap-inner`, `gap-outer` (0-500), `split-ratio` (0.1-0.9, for new splits) |
+| `layout` | `mode` (`"dwindle"` or `"manual"`: rows and columns that only turn where `split` says so), `gap-inner`, `gap-outer` (0-500), `split-ratio` (0.1-0.9, for new splits) |
 | `appearance` | `background`; `border { width; focused; unfocused; urgent; }`; `tabs { height; active; inactive; }`; `corner-radius`; `dim-inactive` (0-1); `shadow { radius; focused; unfocused; }` |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
 | `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }`; `touchpad` and `mouse`: `natural-scroll`, `middle-emulation`, `left-handed`, `accel-speed`, `accel-profile`; `touchpad` also `tap`, `tap-drag`, `disable-while-typing` |
@@ -45,6 +65,8 @@ whatever `mod` says, unless `--mod` is given.
 
 At the top level there are also:
 
+- `include "theme.kdl" optional=#true`: like the next, but the file may be
+  missing. It counts as soon as it appears.
 - `include "file.kdl"`: relative to the including file; `~/` works. Read in
   place, so later settings win. The same key bound twice is an error.
 - `spawn-at-startup "program" "argument"`: no shell is involved.
@@ -76,7 +98,7 @@ session is locked.
 |---|---|
 | `focus`, `move`, `swap` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `resize` | direction and pixels |
-| `split` | `"horizontal"`, `"vertical"`, `"toggle"`, `"none"`; for the next window |
+| `split` | `"horizontal"`, `"vertical"`, `"toggle"`, `"none"`; how the focused tile is split by new windows, until changed |
 | `workspace`, `move-to-workspace` | number |
 | `join-tabs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `detach-tab`, `ungroup-tabs`, `next-tab`, `previous-tab` | |
