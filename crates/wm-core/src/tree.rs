@@ -63,6 +63,26 @@ pub enum ResizeOutcome {
     NoDivider,
 }
 
+/// Where a tile goes when it is moved through rows and columns.
+#[derive(Debug, Clone, PartialEq)]
+enum Destination {
+    /// Exchange places with the next tile of the same row.
+    Swap(WindowId),
+    /// To one side of the part of the tree with exactly these windows.
+    Beside(Vec<WindowId>, Direction),
+}
+
+/// How a row changes, for [`Tree::share_row`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowChange {
+    /// The tile was just split from the part before it.
+    JoinedAfter,
+    /// The tile was just split from the part after it.
+    JoinedBefore,
+    /// The tile is about to be removed.
+    Leaving,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Tree {
@@ -145,6 +165,40 @@ impl Node {
         let mut out = Vec::new();
         self.collect(&mut out);
         out
+    }
+
+    /// The parts of a row or column, in order. A tile is its only part.
+    fn row(&self) -> Vec<&Node> {
+        fn walk<'a>(node: &'a Node, axis: Axis, out: &mut Vec<&'a Node>) {
+            match node {
+                Node::Split(s) if s.axis == axis => {
+                    walk(&s.first, axis, out);
+                    walk(&s.second, axis, out);
+                }
+                part => out.push(part),
+            }
+        }
+        let mut out = Vec::new();
+        match self {
+            Node::Split(s) => walk(self, s.axis, &mut out),
+            tile => out.push(tile),
+        }
+        out
+    }
+
+    /// The smallest part of the tree with all these windows.
+    fn over(&mut self, ids: &[WindowId]) -> &mut Node {
+        let all_in = |node: &Node| ids.iter().all(|id| node.contains(*id));
+        let first = match self {
+            Node::Split(s) if all_in(&s.first) => Some(true),
+            Node::Split(s) if all_in(&s.second) => Some(false),
+            _ => None,
+        };
+        match (self, first) {
+            (Node::Split(s), Some(true)) => s.first.over(ids),
+            (Node::Split(s), Some(false)) => s.second.over(ids),
+            (node, _) => node,
+        }
     }
 
     /// Replaces `self` with a split of `self` and `new`.
@@ -365,13 +419,145 @@ impl Tree {
         self.root.as_ref().filter(|r| r.contains(id)).and_then(|r| walk(r, id))
     }
 
+    /// Where moving a tile leads by the rules of i3 and Sway: past the next
+    /// tile of its row, into the next column, or out of its own column. In
+    /// `recent`, the windows used last come first. `None` at the edge of the
+    /// workspace.
+    fn destination(
+        &self,
+        id: WindowId,
+        direction: Direction,
+        recent: &[WindowId],
+    ) -> Option<Destination> {
+        let root = self.root.as_ref()?;
+        let tile = root.find(id)?.windows();
+        let without_tile = |node: &Node| {
+            node.windows().into_iter().filter(|w| !tile.contains(w)).collect::<Vec<_>>()
+        };
+        // The rows and columns around the tile, outermost first, each with
+        // the place of the part that holds it.
+        let mut around = Vec::new();
+        let mut node = root;
+        while let Node::Split(s) = node {
+            let parts = node.row();
+            let at = parts.iter().position(|part| part.contains(id))?;
+            node = parts[at];
+            around.push((s.axis, parts, at));
+        }
+        for (depth, (axis, parts, at)) in around.iter().enumerate().rev() {
+            if *axis != direction.axis() {
+                continue;
+            }
+            let next = if direction.is_forward() { Some(at + 1) } else { at.checked_sub(1) };
+            let direct = depth + 1 == around.len();
+            match next.and_then(|i| parts.get(i)) {
+                // At the end of its own row: look further out.
+                None if direct => {}
+                Some(Node::Window(other)) if direct => return Some(Destination::Swap(*other)),
+                Some(Node::Tabs(tabs)) if direct => return Some(Destination::Swap(tabs.active)),
+                Some(part) => return Some(Self::entrance(part, direction, recent)),
+                None => return Some(Destination::Beside(without_tile(parts[*at]), direction)),
+            }
+        }
+        // Nothing runs in that direction: everything else becomes one side.
+        let across = around.first().is_some_and(|(axis, ..)| *axis != direction.axis());
+        across.then(|| Destination::Beside(without_tile(root), direction))
+    }
+
+    /// Where a tile that comes from outside enters part of the tree: at the
+    /// near end of a row, or in a column next to the window used last.
+    fn entrance(mut part: &Node, direction: Direction, recent: &[WindowId]) -> Destination {
+        let mut axis = direction.axis();
+        while let Node::Split(s) = part {
+            axis = s.axis;
+            if axis == direction.axis() {
+                break;
+            }
+            let last = recent.iter().find(|w| part.contains(**w));
+            let parts = part.row();
+            part = parts.iter().find(|p| last.is_some_and(|w| p.contains(*w))).unwrap_or(&parts[0]);
+        }
+        let side = match (axis, direction.is_forward()) {
+            (Axis::Horizontal, true) => Direction::Left,
+            (Axis::Horizontal, false) => Direction::Right,
+            (Axis::Vertical, true) => Direction::Up,
+            (Axis::Vertical, false) => Direction::Down,
+        };
+        Destination::Beside(part.windows(), side)
+    }
+
+    /// Moves the tile of a window through rows and columns like i3 and Sway.
+    /// Returns false, changing nothing, at the edge of the workspace.
+    pub(crate) fn move_through(
+        &mut self,
+        id: WindowId,
+        direction: Direction,
+        recent: &[WindowId],
+        area: Rect,
+        params: &LayoutParams,
+    ) -> bool {
+        match self.destination(id, direction, recent) {
+            None => false,
+            Some(Destination::Swap(other)) => {
+                self.swap_in_row(id, other, direction.axis(), area, params);
+                true
+            }
+            Some(Destination::Beside(windows, side)) => {
+                self.share_row(id, RowChange::Leaving, area, params);
+                let Some(tile) = self.take(id) else { return false };
+                let Some(root) = self.root.as_mut() else {
+                    self.root = Some(tile);
+                    return false;
+                };
+                // Next to nothing at first, so that the lengths within the
+                // other part stay; then a fair share.
+                let ratio = if side.is_forward() { 0.999 } else { 0.001 };
+                root.over(&windows).split_with(tile, side, ratio);
+                let change = match side.is_forward() {
+                    true => RowChange::JoinedAfter,
+                    false => RowChange::JoinedBefore,
+                };
+                self.share_row(id, change, area, params);
+                true
+            }
+        }
+    }
+
+    /// Exchanges two tiles of a row, which keep their lengths.
+    fn swap_in_row(
+        &mut self,
+        id: WindowId,
+        other: WindowId,
+        axis: Axis,
+        area: Rect,
+        params: &LayoutParams,
+    ) {
+        let (area, gap) = (area.inset(params.gap_outer), params.gap_inner);
+        let mut lengths = Vec::new();
+        if let Some((row, length)) = self.root.as_mut().and_then(|r| r.row_of(id, axis, area, gap))
+        {
+            let (mut own, mut others) = (Vec::new(), Vec::new());
+            row.parts(id, axis, length, gap, &mut own);
+            row.parts(other, axis, length, gap, &mut others);
+            lengths = own.iter().map(|(_, len)| Some(*len)).collect();
+            let at = |parts: &[(bool, f64)]| parts.iter().position(|(found, _)| *found);
+            if let (Some(a), Some(b)) = (at(&own), at(&others)) {
+                lengths.swap(a, b);
+            }
+        }
+        self.swap(id, other);
+        if let Some((row, _)) = self.root.as_mut().and_then(|r| r.row_of(id, axis, area, gap)) {
+            row.set_parts(axis, gap, &mut lengths.into_iter());
+        }
+    }
+
     /// Changes the lengths in the row around a tile that was just inserted
-    /// (`joining`) or is about to be removed. A new tile gets an equal
-    /// share; the others keep their proportions.
+    /// or is about to be removed. A new tile gets an equal share; the others
+    /// keep their proportions.
     pub(crate) fn share_row(
         &mut self,
         id: WindowId,
-        joining: bool,
+        change: RowChange,
         area: Rect,
         params: &LayoutParams,
     ) {
@@ -384,9 +570,15 @@ impl Tree {
         let mut parts = Vec::new();
         row.parts(id, axis, length, gap, &mut parts);
         let Some(own) = parts.iter().position(|(own, _)| *own) else { return };
-        if joining && own > 0 {
-            // The tile it was split from had this space, and the gap.
-            parts[own - 1].1 += parts[own].1 + gap as f64;
+        let joining = change != RowChange::Leaving;
+        let host = match change {
+            RowChange::JoinedAfter => own.checked_sub(1),
+            RowChange::JoinedBefore => Some(own + 1).filter(|i| *i < parts.len()),
+            RowChange::Leaving => None,
+        };
+        if let Some(host) = host {
+            // The part it was split from had this space, and the gap.
+            parts[host].1 += parts[own].1 + gap as f64;
         }
         let count = if joining { parts.len() } else { parts.len() - 1 };
         let space = length as f64 - (count as f64 - 1.0) * gap as f64;

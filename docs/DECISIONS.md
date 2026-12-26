@@ -22,6 +22,12 @@ is resized below 48 logical pixels.
 Inserting on the near side would leave `A|B` unchanged. With no neighbour in
 that direction, nothing happens.
 
+That is for `dwindle`. In `manual` mode, moving follows i3 and Sway: past the
+next tile of the row, into the next column beside the window used last there,
+out of a column, or, when nothing runs in that direction, to a side of its own.
+At the edge the window goes to the next output. Unlike in Sway, it enters there
+like a new window, not at the near edge.
+
 ## ADR-4: Commands are the wire format
 
 `Command`'s serde form is the JSON-RPC method and params, so keyboard and IPC

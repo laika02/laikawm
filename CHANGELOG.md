@@ -9,6 +9,8 @@
 - Several outputs, with workspaces that return after replugging. Simulated in
   the nested backend.
 - Tab groups: several windows sharing a tile.
+- In the manual layout, `move` follows Sway: also out of and into rows and
+  columns, and on to the next output.
 - KDL configuration, reloaded on save: bindings, modes, window rules, layout,
   colors, keyboard, startup programs.
 - Runs on a text console, driving displays and input devices itself. Not yet

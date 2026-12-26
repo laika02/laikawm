@@ -203,7 +203,7 @@ session is locked.
 
 | Action | Argument |
 |---|---|
-| `focus`, `move`, `swap` | `"left"`, `"right"`, `"up"`, `"down"` |
+| `focus`, `move`, `swap` | `"left"`, `"right"`, `"up"`, `"down"`. In the `manual` layout, `move` follows Sway |
 | `resize` | direction and pixels |
 | `split` | `"horizontal"`, `"vertical"`, `"toggle"`, `"none"`; how the focused tile is split by new windows, until changed |
 | `workspace`, `move-to-workspace` | number |

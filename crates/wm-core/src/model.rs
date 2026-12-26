@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Axis, Direction, LayoutParams, MIN_TILE, Rect, ResizeOutcome, Tabs, Tree, tree::Node};
+use crate::{
+    Axis, Direction, LayoutParams, MIN_TILE, Rect, ResizeOutcome, Tabs, Tree,
+    tree::{Node, RowChange},
+};
 
 /// Pixels a floating window moves per directional move command.
 const FLOAT_STEP: i32 = 40;
@@ -871,7 +874,7 @@ impl Model {
         let next = ws.next_split.take();
         ws.tree.insert(id, target, Some(axis), area, &params);
         if params.manual {
-            ws.tree.share_row(id, true, area, &params);
+            ws.tree.share_row(id, RowChange::JoinedAfter, area, &params);
         }
         if let Some(axis) = next {
             self.splits.insert(id, axis);
@@ -886,7 +889,7 @@ impl Model {
         let area = self.area_of(workspace);
         let ws = self.workspace_mut(workspace);
         if ws.tree.tabs_of(id).is_none() {
-            ws.tree.share_row(id, false, area, &params);
+            ws.tree.share_row(id, RowChange::Leaving, area, &params);
         }
     }
 
@@ -1281,6 +1284,9 @@ impl Model {
             let moved = moved.keep_reachable(area, FLOAT_REACH);
             return std::mem::replace(rect, moved) != moved;
         }
+        if self.params.manual {
+            return self.move_through(direction);
+        }
         self.with_neighbor(direction, |ws, id, other, ratio| {
             // A group moves as a whole.
             match ws.tree.take(id) {
@@ -1288,6 +1294,22 @@ impl Model {
                 None => false,
             }
         })
+    }
+
+    /// Moves the focused tile like Sway, at the edge to the next output,
+    /// where focus follows it.
+    fn move_through(&mut self, direction: Direction) -> bool {
+        let (area, params) = (self.area(), self.params);
+        let ws = self.current_mut();
+        let Some(id) = ws.focused().filter(|_| ws.zoom.is_none()) else { return false };
+        let recent: Vec<_> = ws.history.iter().rev().copied().collect();
+        if ws.tree.move_through(id, direction, &recent, area, &params) {
+            return true;
+        }
+        let Some(output) = self.output_beside(direction) else { return false };
+        let sent = self.send_to(id, self.output(output).workspace);
+        self.focused_output = output;
+        sent
     }
 
     /// The other windows in a window's group.

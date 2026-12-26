@@ -107,6 +107,98 @@ fn manual_layout_keeps_proportions() {
     assert_eq!([a, b].map(|w| rect(&m, w).w), [750, 250]);
 }
 
+/// The rules of Sway's `move`, for `Mod+Shift+arrows`.
+#[test]
+fn manual_layout_moves_through_rows_and_columns() {
+    use Direction::*;
+    let go = |m: &mut Model, direction| m.apply(&Command::Move { direction }).unwrap();
+    // Shares are measured in whole pixels, so they can be one off.
+    let near = |m: &Model, w, x, y, width, height| {
+        let r = rect(m, w);
+        let pairs = [(r.x, x), (r.y, y), (r.w, width), (r.h, height)];
+        assert!(pairs.iter().all(|(is, want)| (is - want).abs() <= 1), "{r:?}: {pairs:?}");
+    };
+    let column = |m: &Model, windows: [WindowId; 3]| {
+        for (w, y) in windows.into_iter().zip([0, 200, 400]) {
+            near(m, w, 0, y, 1000, 200);
+        }
+    };
+    let mut m = manual(0);
+    let a = m.add_window();
+    assert_eq!(go(&mut m, Right), Outcome::Unchanged, "alone");
+    m.apply(&Command::ToggleSplitNext {}).unwrap();
+    let (b, c) = (m.add_window(), m.add_window());
+    column(&m, [a, b, c]);
+
+    // Out of a column that fills the screen, to a side of its own.
+    focus(&mut m, b);
+    go(&mut m, Right);
+    near(&m, b, 500, 0, 500, 600);
+    near(&m, a, 0, 0, 500, 300);
+    near(&m, c, 0, 300, 500, 300);
+    assert_eq!((go(&mut m, Right), m.focused()), (Outcome::Unchanged, Some(b)), "at the edge");
+
+    // One above the other becomes side by side.
+    let mut two = manual(0);
+    let top = two.add_window();
+    two.apply(&Command::ToggleSplitNext {}).unwrap();
+    let bottom = two.add_window();
+    go(&mut two, Left);
+    assert_eq!([bottom, top].map(|w| rect(&two, w).x), [0, 500]);
+    assert_eq!([bottom, top].map(|w| rect(&two, w).h), [600, 600]);
+
+    // Back into the column, below the window used last there.
+    focus(&mut m, a);
+    focus(&mut m, b);
+    go(&mut m, Left);
+    column(&m, [a, b, c]);
+
+    // Along the column, one place at a time.
+    go(&mut m, Up);
+    column(&m, [b, a, c]);
+    assert_eq!(go(&mut m, Up), Outcome::Unchanged);
+    go(&mut m, Left);
+    near(&m, b, 0, 0, 500, 600);
+    // Up from a row goes above everything.
+    go(&mut m, Up);
+    column(&m, [b, a, c]);
+}
+
+#[test]
+fn manual_layout_moves_keep_sizes_and_groups() {
+    let mut m = manual(20);
+    let (a, b) = (m.add_window(), m.add_window());
+    focus(&mut m, a);
+    m.apply(&Command::Resize { direction: Direction::Right, amount: 200 }).unwrap();
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
+    assert_eq!([b, a].map(|w| rect(&m, w).w), [290, 690]);
+    assert_eq!([b, a].map(|w| rect(&m, w).x), [0, 310]);
+
+    // Between two others, coming out of a column; both keep equal shares.
+    let mut m = manual(20);
+    let (a, b) = (m.add_window(), m.add_window());
+    focus(&mut m, a);
+    m.apply(&Command::ToggleSplitNext {}).unwrap();
+    let c = m.add_window();
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
+    assert_eq!([a, c, b].map(|w| rect(&m, w).x), [0, 340, 680]);
+    assert_eq!([a, c, b].map(|w| rect(&m, w).w), [320; 3]);
+
+    // A group of tabs is one tile.
+    join(&mut m, Direction::Left);
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
+    assert_eq!((tabs(&m, c), rect(&m, b).x), (vec![a, c], 0));
+}
+
+#[test]
+fn manual_layout_moves_on_to_the_next_output() {
+    let mut m = manual(0);
+    m.add_output("B", Rect::new(1000, 0, 1000, 600));
+    let a = m.add_window();
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
+    assert_eq!((rect(&m, a), m.focused()), (Rect::new(1000, 0, 1000, 600), Some(a)));
+}
+
 #[test]
 fn batches_commit_together_or_not_at_all() {
     let mut m = model();
