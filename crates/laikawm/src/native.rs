@@ -616,7 +616,13 @@ impl State {
     }
 
     fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
+        if let Some(profiler) = &mut self.profiler {
+            profiler.begin(self.backend.renderer());
+        }
         let elements = self.output_elements(index, (0, 0).into(), true);
+        if let Some(profiler) = &mut self.profiler {
+            profiler.prepared();
+        }
         let background = self.clear_color();
         let locked = self.lock.is_active();
         let id = self.screens[index].id;
@@ -668,6 +674,12 @@ impl State {
         let Some(monitor) = native.monitors.get_mut(&crtc) else { return Ok(()) };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
         (monitor.flipping, monitor.flipping_locked) = (true, locked);
+        if let Some(profiler) = &mut self.profiler {
+            let millihertz = mode_of(monitor.mode).refresh.max(1000);
+            let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
+            let name = monitor.name.clone();
+            profiler.end(self.backend.renderer(), &name, refresh);
+        }
         self.send_frames(id);
         Ok(())
     }
@@ -699,6 +711,9 @@ impl State {
             Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
         }
         let name = monitor.name.clone();
+        if let Some(profiler) = &mut self.profiler {
+            profiler.shown(&name);
+        }
         if locked
             && let Some(id) = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id)
         {

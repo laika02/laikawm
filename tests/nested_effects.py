@@ -212,6 +212,35 @@ def swipes(t):
     step("swipes carry the workspace along, back, and over")
 
 
+def profile(t, config):
+    """While something blurred is shown."""
+    # On a white stripe, inside the panel.
+    corner = (1280 - 24, 800 - 12 - 4)
+    before = t.screenshot("unprofiled")(*corner)
+    assert t.ctl("profile", check=False).returncode == 1, "off"
+    configure(t, "profiler on\n" + config)
+    for i in range(20):
+        t.ctl("resize", "left" if i % 2 else "right", 20)
+        time.sleep(0.05)
+    [report] = json.loads(t.ctl("profile").stdout)["outputs"]
+    assert report["frames"] > 10 and 0 < report["cpu_ms"]["average"] < 1000, report
+    assert 0 < report["prepare_ms"]["average"] < report["cpu_ms"]["average"], report
+    if report["gpu_ms"]:
+        assert 0 < report["blur_gpu_ms"]["max"] <= report["gpu_ms"]["max"], report
+        # The pauses between these frames are longer: they must not count.
+        assert report["gpu_ms"]["average"] < 25, report
+    assert t.screenshot("profiler")(*corner) != before, "no panel"
+    stat = lambda: sum(map(int, open(f"/proc/{t.wm.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
+    ticks = stat()
+    time.sleep(2)
+    assert (stat() - ticks) / 200 < 0.03, "the profiler keeps drawing by itself"
+    configure(t, config)
+    assert t.ctl("profile", check=False).returncode == 1
+    wait("no panel", lambda: t.screenshot("unprofiled")(*corner) == before)
+    gpu = report["gpu_ms"] and report["gpu_ms"]["average"]
+    step(f"the profiler measures and shows frames (CPU {report['cpu_ms']['average']} ms, GPU {gpu} ms)")
+
+
 def striped(path):
     row = b"\0" + b"".join((b"\xff" if x // STRIPE % 2 else b"\0") * 3 for x in range(1280))
     part = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
@@ -259,6 +288,7 @@ def blur(t):
     # The tiles are dark; the wallpaper behind them would be a medium grey.
     spot = (x + w // 4, y + h - 30)
     wait("tiles through glass", lambda: max(t.screenshot("glass")(*spot)) < 40)
+    profile(t, over(""))
     configure(t, over("xray #true;"))
     wait("only the wallpaper", lambda: 40 < t.screenshot("xray")(*spot)[0] < 200)
     t.ctl("close", glass["id"])

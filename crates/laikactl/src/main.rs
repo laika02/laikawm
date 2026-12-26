@@ -45,6 +45,7 @@ Usage: laikactl [--socket PATH] COMMAND
   nested-outputs [N...]        connect exactly these simulated outputs
   outputs on|off               switch all displays on or off
   night-light on|off|auto|toggle   'auto' follows the configured schedule
+  profile                      frame times, if the configuration says 'profiler on'
   batch 'COMMAND' 'COMMAND'... change windows and layout in one step: either
                                all succeed, or nothing happens
   quit                         stop the compositor
@@ -116,6 +117,7 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
         ["reload"] => ("config.reload", json!({})),
+        ["profile"] => ("profiler.get", json!({})),
         ["night-light", mode] => ("night_light.set", json!({ "mode": mode })),
         ["batch", commands @ ..] if !commands.is_empty() => {
             let commands = commands.iter().map(|text| {

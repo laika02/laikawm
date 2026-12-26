@@ -248,6 +248,9 @@ mode "tabs" {
 // spawn-at-startup "waybar"
 // spawn-sh-at-startup "pgrep -x mako || mako"
 
+// Shows how long frames take, in a corner of each screen.
+profiler off
+
 // Programs to run on events; docs/CONFIGURATION.md lists them.
 // hook event="output-connected" { exec "my-monitor-script"; }
 

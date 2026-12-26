@@ -73,6 +73,7 @@ At the top level there are also:
   place, so later settings win. The same key bound twice is an error.
 - `spawn-at-startup "program" "argument"`: no shell is involved.
 - `spawn-sh-at-startup "command line"`: run by `sh`.
+- `profiler on`: see above.
 - `xwayland #false`: do not offer X11.
 - `lid-close { ... }` and `lid-open { ... }`: actions, as in a binding.
 
@@ -135,6 +136,25 @@ The `night-light` action, `laikactl night-light` or the schedule switch it.
 What is set by hand lasts until the schedule next changes. Programs such as
 gammastep work too and have precedence on the outputs they control. Quitting
 or switching to another console takes the tint off. Nested sessions keep track of it but show no difference.
+
+## Profiler
+
+`profiler on` (or `off`, the default) shows a panel in the lower right corner
+of each screen, about the last 240 frames:
+
+- **FPS**: frames in the last second in which something was drawn. Nothing is
+  drawn while nothing changes, so a low number is normal.
+- **CPU**, **GPU**: time per frame, average and longest. **BLUR** is the part
+  of the GPU time spent on live blur; `xray` blur is not told apart.
+- **LATE**: frames that missed a refresh. Always 0 in nested sessions, which
+  also have a single panel for all their outputs.
+- The graph has a bar per frame, for the longer of CPU and GPU time. The line
+  is the time between two refreshes; frames above it or late are red.
+
+`laikactl profile` prints the same with 95th percentiles, and `prepare_ms`,
+the part of the CPU time spent before drawing. The panel changes at most twice
+a second and only when something else is drawn too. It costs a little itself,
+and is visible in screenshots. GPU times need `GL_EXT_disjoint_timer_query`.
 
 ## Hooks
 

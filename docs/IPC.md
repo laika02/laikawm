@@ -49,6 +49,7 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `window.set_floating` | `floating` | `float on`, `float off` |
 | `layout.toggle_split_next` | | `split toggle` |
 | `layout.batch` | `commands`, `expected_revision` (optional) | `batch 'COMMAND' ...` |
+| `profiler.get` | | `profile` |
 | `night_light.set` | `mode`: `on`, `off`, `auto`, `toggle`; `temperature` (optional) | `night-light MODE` |
 | `outputs.power` | `on` | `outputs on`, `outputs off` |
 | `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |

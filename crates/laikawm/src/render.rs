@@ -123,10 +123,12 @@ impl State {
         };
         let blur = Some(style.blur).filter(|b| b.enabled).zip(shaders);
         let version = self.blur_version;
+        let probe = self.profiler.as_ref().and_then(|p| p.probe());
         let live = |id: Id, rect: Rectangle<i32, Physical>, radius: f32, alpha: f32| {
             let (blur, shaders) = blur?;
             let (shaders, commit) = (shaders.clone(), version);
-            Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha }))
+            let probe = probe.clone();
+            Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha, probe }))
         };
         let mut draw_layers = |layers: &[Layer], blurs: bool| {
             let mut out: Vec<Element> = Vec::new();
@@ -381,6 +383,10 @@ impl State {
             popups.push(solid(&self.preview_buffer, r, 0.35));
         }
         let mut all = cursor;
+        if let Some(profiler) = &mut self.profiler {
+            let name = screen.output.name();
+            all.extend(profiler.panel(renderer, &name, pixels, scale.x).map(Element::from));
+        }
         // Launchers and menus of bars go above everything windows show.
         all.append(&mut popups);
         all.append(&mut overlay);

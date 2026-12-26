@@ -133,6 +133,7 @@ impl State {
             (&new.outputs, &new.touchpad, &new.mouse) != (&old.outputs, &old.touchpad, &old.mouse);
         self.refresh_looks();
         self.watch_night_schedule();
+        self.apply_profiler();
         self.stop_repeat();
         if self.mode.is_some() && !self.settings.binds.contains_key(&self.mode) {
             self.mode = None;

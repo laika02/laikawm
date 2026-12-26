@@ -105,6 +105,7 @@ use crate::{
     lock::Lock,
     night::Night,
     outputs::Screen,
+    profiler::Profiler,
     swipe::{Slide, Swipe},
     workspaces::Watcher,
     xwayland::XWayland,
@@ -241,6 +242,7 @@ pub struct State {
     children: Vec<Child>,
     pub hooks: Running,
     pub night: Night,
+    pub profiler: Option<Profiler>,
 
     /// Pictures of windows that are going away.
     pub ghosts: Vec<Ghost>,
@@ -425,6 +427,7 @@ impl State {
             screens: Vec::new(),
             hooks: Running::default(),
             night: Night::default(),
+            profiler: None,
             ghosts: Vec::new(),
             backdrops: HashMap::new(),
             shown_workspaces: HashMap::new(),

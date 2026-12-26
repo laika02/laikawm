@@ -25,6 +25,7 @@ use wm_config::Blur;
 
 use crate::{
     effects::{Shaders, rounding},
+    profiler::Probe,
     render::OutputElement,
 };
 
@@ -178,6 +179,8 @@ pub struct Live {
     pub rect: Rectangle<i32, Physical>,
     pub radius: f32,
     pub alpha: f32,
+    /// Times it, if anybody wants to know.
+    pub probe: Option<Probe>,
 }
 
 impl Live {
@@ -242,10 +245,15 @@ impl RenderElement<GlesRenderer> for Live {
     ) -> Result<(), GlesError> {
         let slot = cache.get_or_insert(|| RefCell::new(None::<Workshop>));
         let mut slot = slot.borrow_mut();
+        let probe = self.probe.as_ref();
+        let start = probe.and_then(|p| frame.with_context(|gl| p.blurring(gl)).ok()?);
         // Without blur is better than without a picture.
         if let Err(e) = self.capture(frame, dst, &mut slot) {
             tracing::warn!("blur: {e:#}");
             *slot = None;
+        }
+        if let Some(probe) = probe {
+            frame.with_context(|gl| probe.blurred(gl, start))?;
         }
         Ok(())
     }

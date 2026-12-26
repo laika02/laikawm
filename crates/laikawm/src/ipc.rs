@@ -322,6 +322,10 @@ impl State {
                 self.set_night_light(mode, params.temperature);
                 Ok(json!({ "outcome": "changed" }))
             }
+            "profiler.get" => {
+                let off = || RpcError::failed("it is off: put 'profiler on' in the configuration");
+                self.profiler.as_ref().map(|p| p.report()).ok_or_else(off)
+            }
             "layout.batch" => self.apply_batch(params),
             "state.get" => Ok(self.snapshot()),
             "config.reload" => {

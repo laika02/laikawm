@@ -49,6 +49,7 @@ pub fn base() -> Config {
         },
         night_light: NightLight { temperature: 4000, schedule: None },
         hooks: Vec::new(),
+        profiler: false,
         layer_rules: Vec::new(),
         tab_bar_height: 0,
         tab_active: [1.0; 4],
@@ -741,6 +742,13 @@ impl Source<'_> {
                 }
                 "animations" => self.animations(&mut config.animations, node)?,
                 "night-light" => self.night_light(&mut config.night_light, node)?,
+                "profiler" => {
+                    config.profiler = match self.string(node)? {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(self.error(node, "'profiler' needs on or off")),
+                    }
+                }
                 "hook" => config.hooks.push(self.hook(node)?),
                 "focus" => {
                     for n in self.block(node)? {

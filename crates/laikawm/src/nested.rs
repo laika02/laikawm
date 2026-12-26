@@ -182,7 +182,17 @@ impl State {
         }
         self.settle_animations();
         let ids: Vec<_> = self.screens.iter().map(|s| s.id).collect();
+        if let Some(profiler) = &mut self.profiler {
+            profiler.begin(self.backend.renderer());
+        }
         let result = self.render_nested();
+        // The host does not say how often it refreshes, nor when.
+        if let (Some(profiler), Ok(true), Some(screen)) =
+            (&mut self.profiler, &result, self.screens.first())
+        {
+            let refresh = Duration::from_micros(16_667);
+            profiler.end(self.backend.renderer(), &screen.output.name(), refresh);
+        }
         match &result {
             Ok(true) => {
                 for (index, id) in ids.iter().enumerate() {
@@ -234,6 +244,9 @@ impl State {
             if let Some(index) = index {
                 elements.extend(self.output_elements(index, (slot.offset, 0).into(), true));
             }
+        }
+        if let Some(profiler) = &mut self.profiler {
+            profiler.prepared();
         }
         let background = self.clear_color();
         let Some(Nested { window, damage_tracker, .. }) = self.backend.nested() else {

@@ -18,6 +18,7 @@ mod native;
 mod nested;
 mod night;
 mod outputs;
+mod profiler;
 mod protocols;
 mod render;
 mod state;
@@ -134,6 +135,7 @@ fn main() -> Result<()> {
     let mut state = State::new(&event_loop, display, backend, settings)?;
     state.init_xwayland();
     state.watch_night_schedule();
+    state.apply_profiler();
     state.watch_config();
 
     event_loop
