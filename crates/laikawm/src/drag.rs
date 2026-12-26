@@ -63,9 +63,7 @@ impl State {
             return;
         };
         let kind = match place.kind {
-            WindowKind::Floating => Kind::Float {
-                origin: (place.rect.x, place.rect.y),
-            },
+            WindowKind::Floating => Kind::Float { origin: (place.rect.x, place.rect.y) },
             // Dragging a title bar must not rearrange tiles by accident.
             WindowKind::Tiled if !client_initiated => Kind::Tile { target: None },
             _ => return,
@@ -83,24 +81,14 @@ impl State {
             let at = self.pointer_position();
             let (cx, cy) = place.rect.center();
             let nearest = [
-                if at.x < cx as f64 {
-                    Direction::Left
-                } else {
-                    Direction::Right
-                },
-                if at.y < cy as f64 {
-                    Direction::Up
-                } else {
-                    Direction::Down
-                },
+                if at.x < cx as f64 { Direction::Left } else { Direction::Right },
+                if at.y < cy as f64 { Direction::Up } else { Direction::Down },
             ];
             // At a screen edge, the divider on the other side is meant.
             nearest
                 .into_iter()
                 .filter_map(|e| {
-                    [e, e.opposite()]
-                        .into_iter()
-                        .find(|e| self.model.can_move_edge(window, *e))
+                    [e, e.opposite()].into_iter().find(|e| self.model.can_move_edge(window, *e))
                 })
                 .collect()
         });
@@ -115,13 +103,7 @@ impl State {
         if let Some(mapped) = self.windows.get_mut(&window) {
             mapped.anchor = edges.iter().map(|(e, _)| e.opposite()).collect();
         }
-        self.start(
-            window,
-            button,
-            client_initiated,
-            Kind::Resize { edges },
-            CursorIcon::Move,
-        );
+        self.start(window, button, client_initiated, Kind::Resize { edges }, CursorIcon::Move);
     }
 
     fn start(
@@ -140,31 +122,14 @@ impl State {
         if pointer.is_grabbed() {
             pointer.unset_grab(self, serial, time);
         }
-        pointer.motion(
-            self,
-            None,
-            &MotionEvent {
-                location: start,
-                serial,
-                time,
-            },
-        );
+        pointer.motion(self, None, &MotionEvent { location: start, serial, time });
         pointer.frame(self);
         self.backend.window().set_cursor(cursor.into());
-        self.drag = Some(Drag {
-            window,
-            button,
-            client_initiated,
-            start,
-            kind,
-        });
+        self.drag = Some(Drag { window, button, client_initiated, start, kind });
     }
 
     fn pointer_position(&self) -> Position {
-        self.seat
-            .get_pointer()
-            .map(|p| p.current_location())
-            .unwrap_or_default()
+        self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default()
     }
 
     pub fn update_drag(&mut self, at: Position) {
@@ -204,11 +169,7 @@ impl State {
                         // a limit does not accumulate an offset.
                         let goal = origin + moved.round() as i32;
                         let delta = goal - edge_position(place.rect, *edge);
-                        Command::MoveEdge {
-                            window_id,
-                            edge: *edge,
-                            delta,
-                        }
+                        Command::MoveEdge { window_id, edge: *edge, delta }
                     })
                     .collect()
             }
@@ -223,14 +184,8 @@ impl State {
     /// Ends the drag, committing a tile drop if there is a target.
     pub fn finish_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
-        if let Kind::Tile {
-            target: Some(target),
-        } = drag.kind
-        {
-            let command = Command::Place {
-                window_id: drag.window,
-                target,
-            };
+        if let Kind::Tile { target: Some(target) } = drag.kind {
+            let command = Command::Place { window_id: drag.window, target };
             if let Err(e) = self.apply(&command) {
                 tracing::debug!("drop: {e}");
             }
@@ -243,13 +198,7 @@ impl State {
         let Some(start) = self.drag.as_ref().map(|d| d.start) else {
             return;
         };
-        if !matches!(
-            self.drag,
-            Some(Drag {
-                kind: Kind::Tile { .. },
-                ..
-            })
-        ) {
+        if !matches!(self.drag, Some(Drag { kind: Kind::Tile { .. }, .. })) {
             self.update_drag(start);
         }
         self.drag = None;

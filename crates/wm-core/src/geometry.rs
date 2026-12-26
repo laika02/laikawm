@@ -79,19 +79,12 @@ impl Rect {
 
     /// A rectangle of this size centred on `point`.
     pub fn centered_on(self, point: (i32, i32)) -> Self {
-        Self {
-            x: point.0 - self.w / 2,
-            y: point.1 - self.h / 2,
-            ..self
-        }
+        Self { x: point.0 - self.w / 2, y: point.1 - self.h / 2, ..self }
     }
 
     /// Shrinks and shifts so the whole rectangle lies inside `area`.
     pub fn fit_into(self, area: Rect) -> Self {
-        let (w, h) = (
-            self.w.clamp(1, area.w.max(1)),
-            self.h.clamp(1, area.h.max(1)),
-        );
+        let (w, h) = (self.w.clamp(1, area.w.max(1)), self.h.clamp(1, area.h.max(1)));
         Self {
             x: self.x.clamp(area.x, area.x + area.w.max(1) - w),
             y: self.y.clamp(area.y, area.y + area.h.max(1) - h),
@@ -103,10 +96,7 @@ impl Rect {
     /// Shifts so that at least `margin` pixels stay reachable inside `area`,
     /// and the top edge never leaves it.
     pub fn keep_reachable(self, area: Rect, margin: i32) -> Self {
-        let (mx, my) = (
-            margin.min(self.w).min(area.w),
-            margin.min(self.h).min(area.h),
-        );
+        let (mx, my) = (margin.min(self.w).min(area.w), margin.min(self.h).min(area.h));
         Self {
             x: self.x.clamp(area.x + mx - self.w, area.x + area.w - mx),
             y: self.y.clamp(area.y, area.y + area.h - my),

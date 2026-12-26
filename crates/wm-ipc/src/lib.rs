@@ -18,10 +18,7 @@ pub struct RpcError {
 
 impl RpcError {
     fn new(code: i32, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+        Self { code, message: message.into() }
     }
     pub fn invalid_request(m: impl Into<String>) -> Self {
         Self::new(-32600, m)
@@ -48,31 +45,16 @@ pub struct Request {
 
 /// Parses one line. On failure, returns the id to answer with.
 pub fn parse_request(line: &[u8]) -> Result<Request, (Value, RpcError)> {
-    let value: Value = serde_json::from_slice(line).map_err(|e| {
-        (
-            Value::Null,
-            RpcError::new(-32700, format!("parse error: {e}")),
-        )
-    })?;
+    let value: Value = serde_json::from_slice(line)
+        .map_err(|e| (Value::Null, RpcError::new(-32700, format!("parse error: {e}"))))?;
     let Value::Object(mut object) = value else {
         let message = "expected a request object (batches are not supported)";
         return Err((Value::Null, RpcError::invalid_request(message)));
     };
     let id = object.remove("id");
-    let bad = |m: &str| {
-        (
-            id.clone().unwrap_or(Value::Null),
-            RpcError::invalid_request(m),
-        )
-    };
-    if !matches!(
-        id,
-        None | Some(Value::Null | Value::String(_) | Value::Number(_))
-    ) {
-        return Err((
-            Value::Null,
-            RpcError::invalid_request("id must be a string or number"),
-        ));
+    let bad = |m: &str| (id.clone().unwrap_or(Value::Null), RpcError::invalid_request(m));
+    if !matches!(id, None | Some(Value::Null | Value::String(_) | Value::Number(_))) {
+        return Err((Value::Null, RpcError::invalid_request("id must be a string or number")));
     }
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(bad("jsonrpc must be \"2.0\""));

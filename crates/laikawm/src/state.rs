@@ -18,7 +18,10 @@ use smithay::{
             utils::with_renderer_surface_state,
         },
     },
-    desktop::{PopupManager, Window, WindowSurfaceType, space::SpaceElement},
+    desktop::{
+        LayerSurface, PopupManager, Window, WindowSurfaceType, layer_map_for_output,
+        space::SpaceElement,
+    },
     input::{Seat, SeatState, keyboard::Keycode, pointer::MotionEvent},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
@@ -42,8 +45,11 @@ use smithay::{
         fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{
-            SurfaceCachedState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{
+                SurfaceCachedState, ToplevelSurface, XdgShellState, decoration::XdgDecorationState,
+            },
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -83,11 +89,7 @@ impl MappedWindow {
     }
 
     pub fn border_width(&self) -> i32 {
-        if self.kind == WindowKind::Fullscreen {
-            0
-        } else {
-            BORDER
-        }
+        if self.kind == WindowKind::Fullscreen { 0 } else { BORDER }
     }
 
     /// Where the surface's own origin lies. It differs from `content` when
@@ -117,6 +119,8 @@ pub struct State {
     pub windows: HashMap<WindowId, MappedWindow>,
     /// Visible windows, bottom to top.
     pub stack: Vec<WindowId>,
+    /// A layer surface the user clicked to type into.
+    pub focused_layer: Option<LayerSurface>,
     pub unmapped: Vec<UnmappedWindow>,
     pub drag: Option<Drag>,
     /// Where the dragged tile would land.
@@ -137,6 +141,7 @@ pub struct State {
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub seat_state: SeatState<State>,
@@ -176,9 +181,7 @@ impl State {
         // Mesa clients need the render node from v4 feedback; with plain v3
         // they fall back to software rendering.
         let feedback = node.and_then(|node| {
-            DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
-                .build()
-                .ok()
+            DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()
         });
         match feedback {
             Some(feedback) => {
@@ -192,8 +195,7 @@ impl State {
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(Default::default(), 400, 30)
-            .map_err(|e| anyhow!("keymap: {e:?}"))?;
+        seat.add_keyboard(Default::default(), 400, 30).map_err(|e| anyhow!("keymap: {e:?}"))?;
         seat.add_pointer();
 
         // These globals live as long as the display; their state is not needed.
@@ -207,9 +209,8 @@ impl State {
         let socket_name = socket.socket_name().to_os_string();
         handle
             .insert_source(socket, |stream, _, state| {
-                if let Err(e) = state
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
+                if let Err(e) =
+                    state.display_handle.insert_client(stream, Arc::new(ClientState::default()))
                 {
                     tracing::warn!("rejecting client: {e}");
                 }
@@ -237,6 +238,7 @@ impl State {
             model: Model::new(Rect::new(0, 0, 1, 1), LayoutParams::default()),
             windows: HashMap::new(),
             stack: Vec::new(),
+            focused_layer: None,
             unmapped: Vec::new(),
             drag: None,
             drop_preview: None,
@@ -252,6 +254,7 @@ impl State {
             swallowed_keys: Vec::new(),
             compositor_state: CompositorState::new_v6::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
+            layer_shell_state: WlrLayerShellState::new::<State>(&dh),
             shm_state: ShmState::new::<State>(&dh, []),
             dmabuf_state,
             seat_state,
@@ -307,17 +310,12 @@ impl State {
 
         // A tile may be carried to another workspace; nothing else survives
         // its window going out of sight.
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|d| !d.carries_tile() && !self.stack.contains(&d.window))
+        if self.drag.as_ref().is_some_and(|d| !d.carries_tile() && !self.stack.contains(&d.window))
         {
             self.cancel_drag();
         }
 
-        let surface = focused
-            .and_then(|id| self.windows.get(&id))
-            .and_then(toplevel_surface);
+        let surface = self.keyboard_target();
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus() != surface
         {
@@ -364,10 +362,7 @@ impl State {
                 self.windows[&id].window.on_commit();
                 self.adopt_client_size(id);
             } else if let Some(mapped) = self.unmap(id) {
-                self.unmapped.push(UnmappedWindow {
-                    window: mapped.window,
-                    zoom: None,
-                });
+                self.unmapped.push(UnmappedWindow { window: mapped.window, zoom: None });
             }
             return;
         }
@@ -400,11 +395,7 @@ impl State {
                 trial.set_zoom(id, unmapped.zoom);
             }
             if let Some(place) = trial.placement(id) {
-                let border = if place.kind == WindowKind::Fullscreen {
-                    0
-                } else {
-                    BORDER
-                };
+                let border = if place.kind == WindowKind::Fullscreen { 0 } else { BORDER };
                 let c = place.rect.inset(border);
                 set_pending(toplevel, Some((c.w, c.h)), place.kind);
             }
@@ -418,8 +409,7 @@ impl State {
         let id = if let Some(toplevel) = dialog {
             let size = window.geometry().size;
             let parent = toplevel.parent().and_then(|p| self.window_id(&p));
-            self.model
-                .add_floating(size.w + 2 * BORDER, size.h + 2 * BORDER, parent)
+            self.model.add_floating(size.w + 2 * BORDER, size.h + 2 * BORDER, parent)
         } else {
             self.model.add_window()
         };
@@ -517,33 +507,35 @@ impl State {
                 .surface_under(pos - origin.to_f64(), kind)
                 .map(|(surface, offset)| (surface, (offset + origin).to_f64()))
         };
+        let (above, below) = self.shown_layers();
+        let layer = |layers| self.layer_under(layers, pos).map(|(_, surface, at)| (surface, at));
         // Popups may reach over neighbouring windows, so they come first.
-        let top_down = || {
-            self.stack
-                .iter()
-                .rev()
-                .filter_map(|id| self.windows.get(id))
+        let top_down = || self.stack.iter().rev().filter_map(|id| self.windows.get(id));
+        if let Some(found) =
+            top_down().find_map(|m| hit(m, WindowSurfaceType::POPUP)).or_else(|| layer(above))
+        {
+            return Some(found);
+        }
+        let Some(mapped) = top_down().find(|m| m.rect.contains(pos.x, pos.y)) else {
+            return layer(below);
         };
-        top_down()
-            .find_map(|m| hit(m, WindowSurfaceType::POPUP))
-            .or_else(|| {
-                let mapped = top_down().find(|m| m.rect.contains(pos.x, pos.y))?;
-                if !mapped.content().contains(pos.x, pos.y) {
-                    return None;
-                }
-                hit(
-                    mapped,
-                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
-                )
-            })
+        if !mapped.content().contains(pos.x, pos.y) {
+            return None;
+        }
+        hit(mapped, WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE)
     }
 
+    pub fn keyboard_focus(&self) -> Option<WlSurface> {
+        self.seat.get_keyboard().and_then(|k| k.current_focus())
+    }
+
+    /// The window under a point, unless a bar or launcher covers it.
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<WindowId> {
-        let hit = |id: &&WindowId| {
-            self.windows
-                .get(id)
-                .is_some_and(|m| m.rect.contains(pos.x, pos.y))
-        };
+        if self.layer_under(self.shown_layers().0, pos).is_some() {
+            return None;
+        }
+        let hit =
+            |id: &&WindowId| self.windows.get(id).is_some_and(|m| m.rect.contains(pos.x, pos.y));
         self.stack.iter().rev().find(hit).copied()
     }
 
@@ -552,10 +544,7 @@ impl State {
     pub fn output_resized(&mut self) {
         let size = self.backend.window_size();
         let scale = self.backend.scale_factor();
-        let mode = Mode {
-            size,
-            refresh: 60_000,
-        };
+        let mode = Mode { size, refresh: 60_000 };
         self.output.change_current_state(
             Some(mode),
             Some(Transform::Flipped180),
@@ -564,8 +553,8 @@ impl State {
         );
         self.output.set_preferred(mode);
         let logical = size.to_f64().to_logical(scale).to_i32_floor::<i32>();
-        self.model
-            .set_area(Rect::new(0, 0, logical.w.max(1), logical.h.max(1)));
+        self.model.set_area(Rect::new(0, 0, logical.w.max(1), logical.h.max(1)));
+        layer_map_for_output(&self.output).arrange();
         for mapped in self.windows.values() {
             mapped.window.with_surfaces(|surface, data| {
                 let scale = self.output.current_scale();
@@ -573,6 +562,7 @@ impl State {
                 with_fractional_scale(data, |f| f.set_preferred_scale(scale.fractional_scale()));
             });
         }
+        self.layers_changed();
         self.sync();
     }
 
@@ -607,12 +597,17 @@ impl State {
 
     fn send_frames(&self) {
         let now = self.start.elapsed();
+        let (above, below) = self.shown_layers();
+        let map = layer_map_for_output(&self.output);
+        for layer in above.iter().chain(below).flat_map(|l| map.layers_on(*l)) {
+            layer.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
+                Some(self.output.clone())
+            });
+        }
         for mapped in self.windows.values().filter(|m| m.visible) {
-            mapped
-                .window
-                .send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
-                    Some(self.output.clone())
-                });
+            mapped.window.send_frame(&self.output, now, Some(Duration::ZERO), |_, _| {
+                Some(self.output.clone())
+            });
         }
     }
 
@@ -639,8 +634,7 @@ impl State {
     }
 
     pub fn reap_children(&mut self) {
-        self.children
-            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        self.children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
 }
 
@@ -656,9 +650,7 @@ pub fn toplevel_surface(mapped: &MappedWindow) -> Option<WlSurface> {
 
 impl UnmappedWindow {
     fn is(&self, surface: &WlSurface) -> bool {
-        self.window
-            .toplevel()
-            .is_some_and(|t| t.wl_surface() == surface)
+        self.window.toplevel().is_some_and(|t| t.wl_surface() == surface)
     }
 }
 
@@ -666,9 +658,7 @@ impl UnmappedWindow {
 fn wants_floating(toplevel: &ToplevelSurface) -> bool {
     let fixed_size = with_states(toplevel.wl_surface(), |states| {
         let mut cached = states.cached_state.get::<SurfaceCachedState>();
-        let SurfaceCachedState {
-            min_size, max_size, ..
-        } = *cached.current();
+        let SurfaceCachedState { min_size, max_size, .. } = *cached.current();
         min_size == max_size && min_size.w > 0 && min_size.h > 0
     });
     fixed_size || toplevel.parent().is_some()

@@ -21,11 +21,7 @@ pub struct LayoutParams {
 
 impl Default for LayoutParams {
     fn default() -> Self {
-        Self {
-            gap_inner: 6,
-            gap_outer: 8,
-            split_ratio: 0.5,
-        }
+        Self { gap_inner: 6, gap_outer: 8, split_ratio: 0.5 }
     }
 }
 
@@ -127,17 +123,8 @@ impl Node {
     fn split_with(&mut self, new: WindowId, side: Direction, ratio: f64) {
         let old = std::mem::replace(self, Node::Window(new));
         let new = Node::Window(new);
-        let (first, second) = if side.is_forward() {
-            (old, new)
-        } else {
-            (new, old)
-        };
-        *self = Node::Split(Box::new(Split {
-            axis: side.axis(),
-            ratio,
-            first,
-            second,
-        }));
+        let (first, second) = if side.is_forward() { (old, new) } else { (new, old) };
+        *self = Node::Split(Box::new(Split { axis: side.axis(), ratio, first, second }));
     }
 
     /// Returns the tree without `id`; the sibling takes its parent's place.
@@ -248,10 +235,7 @@ impl Tree {
     }
 
     pub fn rect_of(&self, id: WindowId, area: Rect, params: &LayoutParams) -> Option<Rect> {
-        self.layout(area, params)
-            .into_iter()
-            .find(|(w, _)| *w == id)
-            .map(|(_, r)| r)
+        self.layout(area, params).into_iter().find(|(w, _)| *w == id).map(|(_, r)| r)
     }
 
     /// Dwindle insertion: splits `target` along its longer edge, placing the
@@ -265,19 +249,14 @@ impl Tree {
         area: Rect,
         params: &LayoutParams,
     ) {
-        let target = target
-            .filter(|t| self.contains(*t))
-            .or_else(|| self.windows().last().copied());
+        let target =
+            target.filter(|t| self.contains(*t)).or_else(|| self.windows().last().copied());
         let Some(target) = target else {
             self.root = Some(Node::Window(new));
             return;
         };
         let rect = self.rect_of(target, area, params).unwrap_or(area);
-        let axis = axis.unwrap_or(if rect.w >= rect.h {
-            Axis::Horizontal
-        } else {
-            Axis::Vertical
-        });
+        let axis = axis.unwrap_or(if rect.w >= rect.h { Axis::Horizontal } else { Axis::Vertical });
         let side = match axis {
             Axis::Horizontal => Direction::Right,
             Axis::Vertical => Direction::Down,
@@ -434,8 +413,6 @@ impl Tree {
             let child = if in_first { &s.first } else { &s.second };
             (s.axis == edge.axis() && in_first == edge.is_forward()) || walk(child, id, edge)
         }
-        self.root
-            .as_ref()
-            .is_some_and(|r| r.contains(id) && walk(r, id, edge))
+        self.root.as_ref().is_some_and(|r| r.contains(id) && walk(r, id, edge))
     }
 }

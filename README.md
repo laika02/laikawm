@@ -35,6 +35,8 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | Mod+M / Mod+F | Maximize / fullscreen |
 | Mod+Shift+Space | Toggle floating |
 | Mod+Space | Focus floating or tiled windows |
+| Mod+S | Sticky: keep a floating window on every workspace |
+| Mod+Shift+Minus / Mod+Minus | Hide in / show from the scratchpad |
 | Mod+1..0 | Workspace 1..10 |
 | Mod+Shift+1..0 | Send window to workspace |
 | Mod+Shift+E | Quit |

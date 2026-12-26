@@ -7,7 +7,8 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 
 def say(*words):
@@ -44,6 +45,20 @@ def dialog():
     dialogs.append(d)
 
 
+def launcher():
+    """Like a launcher: floats over everything and takes the keyboard."""
+    w = Gtk.Window()
+    GtkLayerShell.init_for_window(w)
+    GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_keyboard_mode(w, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+    entry = Gtk.Entry()
+    entry.connect("activate", lambda e: (say("launch", e.get_text()), w.destroy()))
+    entry.connect("focus-in-event", lambda *_: say("launcher ready"))
+    w.add(entry)
+    w.set_size_request(400, 60)
+    w.show_all()
+
+
 def readable(*_):
     # Unbuffered: lines left in a buffer would not wake the main loop.
     lines = os.read(0, 4096).decode().splitlines()
@@ -57,6 +72,7 @@ def readable(*_):
 def command(name):
     actions = {
         "dialog": dialog,
+        "launcher": launcher,
         "grow": lambda: dialogs[-1].resize(420, 310),
         "close-dialog": lambda: dialogs.pop().destroy(),
         "fullscreen": window.fullscreen,

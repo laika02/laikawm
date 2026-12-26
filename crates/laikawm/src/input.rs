@@ -72,10 +72,9 @@ fn is_modifier(key: Keysym) -> bool {
 fn binding(key: Keysym, mods: &ModifiersState, mod_key: ModKey, mode: KeyMode) -> Option<Action> {
     if mode == KeyMode::Resize && !is_modifier(key) {
         return Some(match (key, direction(key)) {
-            (_, Some(direction)) => Action::Command(Command::Resize {
-                direction,
-                amount: RESIZE_STEP,
-            }),
+            (_, Some(direction)) => {
+                Action::Command(Command::Resize { direction, amount: RESIZE_STEP })
+            }
             (Keysym::Escape | Keysym::Return, _) => Action::Mode(KeyMode::Normal),
             _ => Action::Nothing,
         });
@@ -107,12 +106,15 @@ fn binding(key: Keysym, mods: &ModifiersState, mod_key: ModKey, mode: KeyMode) -
         (Keysym::Return, false) => Action::Terminal,
         (Keysym::q, false) => Action::CloseWindow,
         (Keysym::r, false) => Action::Mode(KeyMode::Resize),
-        (Keysym::b, false) => Action::Command(Command::SplitNext {
-            axis: Some(SplitAxis::Horizontal),
-        }),
-        (Keysym::v, false) => Action::Command(Command::SplitNext {
-            axis: Some(SplitAxis::Vertical),
-        }),
+        (Keysym::b, false) => {
+            Action::Command(Command::SplitNext { axis: Some(SplitAxis::Horizontal) })
+        }
+        (Keysym::v, false) => {
+            Action::Command(Command::SplitNext { axis: Some(SplitAxis::Vertical) })
+        }
+        (Keysym::s, false) => Action::Command(Command::ToggleSticky {}),
+        (Keysym::minus, true) => Action::Command(Command::MoveToScratchpad {}),
+        (Keysym::minus, false) => Action::Command(Command::ToggleScratchpad {}),
         (Keysym::space, true) => Action::Command(Command::ToggleFloating {}),
         (Keysym::space, false) => Action::Command(Command::FocusOtherLayer {}),
         (Keysym::m, false) => Action::Command(Command::ToggleMaximized {}),
@@ -187,13 +189,8 @@ impl State {
         };
         let (code, key_state) = (event.key_code(), event.state());
         let serial = SERIAL_COUNTER.next_serial();
-        let action = keyboard.input(
-            self,
-            code,
-            key_state,
-            serial,
-            event.time(),
-            |state, mods, handle| {
+        let action =
+            keyboard.input(self, code, key_state, serial, event.time(), |state, mods, handle| {
                 if key_state == KeyState::Released {
                     return match state.swallowed_keys.iter().position(|k| *k == code) {
                         Some(i) => {
@@ -216,8 +213,7 @@ impl State {
                     }
                     None => FilterResult::Forward,
                 }
-            },
-        );
+            });
         // Run outside the callback: actions take the keyboard lock again.
         if let Some(action) = action {
             self.run(action);
@@ -236,15 +232,7 @@ impl State {
         let location = event.position_transformed(size.to_i32_ceil());
         let under = self.surface_under(location).filter(|_| self.drag.is_none());
         let serial = SERIAL_COUNTER.next_serial();
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location,
-                serial,
-                time: event.time(),
-            },
-        );
+        pointer.motion(self, under, &MotionEvent { location, serial, time: event.time() });
         pointer.frame(self);
         self.update_drag(location);
     }
@@ -266,16 +254,15 @@ impl State {
             }
             return;
         }
+        if pressed && !pointer.is_grabbed() {
+            self.focus_layer_at(pointer.current_location());
+        }
         if pressed
             && !pointer.is_grabbed()
             && let Some(window_id) = self.window_at(pointer.current_location())
         {
             self.run(Action::Command(Command::Focus { window_id }));
-            let mods = self
-                .seat
-                .get_keyboard()
-                .map(|k| k.modifier_state())
-                .unwrap_or_default();
+            let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
             if self.mod_key.is_held(&mods) && matches!(button, BTN_LEFT | BTN_RIGHT) {
                 if button == BTN_LEFT {
                     self.start_move(window_id, button, false);
@@ -288,6 +275,20 @@ impl State {
             }
         }
         self.send_button::<I>(&event);
+    }
+
+    /// A click on a layer surface that accepts typing gives it the keyboard;
+    /// any other click takes it back.
+    fn focus_layer_at(&mut self, at: smithay::utils::Point<f64, smithay::utils::Logical>) {
+        let (above, below) = self.shown_layers();
+        let hit = self.layer_under(above, at).or_else(|| {
+            self.window_at(at).is_none().then(|| self.layer_under(below, at)).flatten()
+        });
+        let layer = hit.map(|(layer, ..)| layer).filter(|l| l.can_receive_keyboard_focus());
+        if self.focused_layer != layer {
+            self.focused_layer = layer;
+            self.sync();
+        }
     }
 
     fn send_button<I: InputBackend>(&mut self, event: &I::PointerButtonEvent) {
@@ -315,10 +316,7 @@ impl State {
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let steps = event.amount_v120(axis);
             // One wheel notch (120 units) scrolls 15 logical pixels.
-            let amount = event
-                .amount(axis)
-                .or(steps.map(|s| s * 15.0 / 120.0))
-                .unwrap_or(0.0);
+            let amount = event.amount(axis).or(steps.map(|s| s * 15.0 / 120.0)).unwrap_or(0.0);
             if amount != 0.0 {
                 frame = frame.value(axis, amount);
                 if let Some(steps) = steps {

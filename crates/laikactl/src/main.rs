@@ -22,6 +22,8 @@ Usage: laikactl [--socket PATH] COMMAND
   split horizontal|vertical|none   split axis for the next window only
   workspace N
   float                        toggle between floating and tiled
+  sticky                       toggle: float on every workspace
+  scratchpad [hide]            show or cycle; 'hide' sends the focused window
   focus-layer                  switch between floating and tiled windows
   maximize | fullscreen        toggle
   place ID edge OTHER SIDE     tile ID against one side of tile OTHER
@@ -35,8 +37,7 @@ The socket defaults to $LAIKAWM_SOCKET.
 Exit status: 0 success, 1 request failed, 2 bad usage.";
 
 fn number(text: &str) -> Result<i64> {
-    text.parse()
-        .with_context(|| format!("'{text}' is not a number"))
+    text.parse().with_context(|| format!("'{text}' is not a number"))
 }
 
 /// Translates arguments to a method, params and an optional result field.
@@ -51,18 +52,17 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["focus-window", id] => ("window.focus", json!({ "window_id": number(id)? })),
         ["swap", d] => ("window.swap", json!({ "direction": d })),
         ["move", d] => ("window.move", json!({ "direction": d })),
-        ["move-to-workspace", n] => (
-            "window.move_to_workspace",
-            json!({ "workspace": number(n)? }),
-        ),
-        ["resize", d, px] => (
-            "layout.resize",
-            json!({ "direction": d, "amount": number(px)? }),
-        ),
+        ["move-to-workspace", n] => {
+            ("window.move_to_workspace", json!({ "workspace": number(n)? }))
+        }
+        ["resize", d, px] => ("layout.resize", json!({ "direction": d, "amount": number(px)? })),
         ["split", "none"] => ("layout.split_next", json!({ "axis": null })),
         ["split", axis] => ("layout.split_next", json!({ "axis": axis })),
         ["workspace", n] => ("workspace.select", json!({ "workspace": number(n)? })),
         ["float"] => ("window.toggle_floating", json!({})),
+        ["sticky"] => ("window.toggle_sticky", json!({})),
+        ["scratchpad"] => ("scratchpad.toggle", json!({})),
+        ["scratchpad", "hide"] => ("window.move_to_scratchpad", json!({})),
         ["focus-layer"] => ("window.focus_other_layer", json!({})),
         ["maximize"] => ("window.toggle_maximized", json!({})),
         ["fullscreen"] => ("window.toggle_fullscreen", json!({})),
@@ -75,19 +75,15 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
                 ["workspace", side] => json!({ "kind": "workspace", "side": side }),
                 _ => bail!("place: expected edge OTHER SIDE, swap OTHER or workspace SIDE"),
             };
-            (
-                "window.place",
-                json!({ "window_id": number(id)?, "target": target }),
-            )
+            ("window.place", json!({ "window_id": number(id)?, "target": target }))
         }
         ["close"] => ("window.close", json!({})),
         ["close", id] => ("window.close", json!({ "window_id": number(id)? })),
         ["quit"] => ("system.quit", json!({})),
         ["raw", method] => (*method, json!({})),
-        ["raw", method, params] => (
-            *method,
-            serde_json::from_str(params).context("PARAMS_JSON is not valid JSON")?,
-        ),
+        ["raw", method, params] => {
+            (*method, serde_json::from_str(params).context("PARAMS_JSON is not valid JSON")?)
+        }
         _ => bail!("unrecognised command"),
     };
     Ok((method.to_string(), params, None))
@@ -100,9 +96,7 @@ fn call(socket: &str, method: &str, params: Value) -> Result<Value> {
     let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     writeln!(stream, "{request}")?;
     let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .context("no reply from laikawm")?;
+    BufReader::new(stream).read_line(&mut line).context("no reply from laikawm")?;
     let mut reply: Value = serde_json::from_str(&line).context("malformed reply from laikawm")?;
     if let Some(error) = reply.get("error") {
         bail!("{}", error["message"].as_str().unwrap_or("unknown error"));
@@ -130,10 +124,7 @@ fn main() -> ExitCode {
         }
     };
     let Some(socket) = socket else {
-        eprintln!(
-            "laikactl: no socket: set {} or pass --socket",
-            wm_ipc::SOCKET_ENV
-        );
+        eprintln!("laikactl: no socket: set {} or pass --socket", wm_ipc::SOCKET_ENV);
         return ExitCode::from(2);
     };
     match call(&socket, &method, params) {

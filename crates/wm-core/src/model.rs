@@ -1,6 +1,6 @@
 //! Authoritative window-management state and the single command entry point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,10 +28,7 @@ pub struct WorkspaceId(pub u32);
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DropTarget {
     /// Against one edge of a tile, whatever that tile's shape.
-    Edge {
-        window_id: WindowId,
-        side: Direction,
-    },
+    Edge { window_id: WindowId, side: Direction },
     /// Exchange places with a tile.
     Swap { window_id: WindowId },
     /// Against one edge of the workspace, spanning its full length.
@@ -59,14 +56,20 @@ pub enum Command {
     Move { direction: Direction },
     /// Tiles a window at an explicit place on the active workspace.
     #[serde(rename = "window.place")]
-    Place {
-        window_id: WindowId,
-        target: DropTarget,
-    },
+    Place { window_id: WindowId, target: DropTarget },
     #[serde(rename = "window.move_to_workspace")]
     MoveToWorkspace { workspace: WorkspaceId },
     #[serde(rename = "window.toggle_floating")]
     ToggleFloating {},
+    /// Keeps a floating window on screen across workspace switches.
+    #[serde(rename = "window.toggle_sticky")]
+    ToggleSticky {},
+    /// Hides the focused window until the scratchpad is shown.
+    #[serde(rename = "window.move_to_scratchpad")]
+    MoveToScratchpad {},
+    /// Hides the scratchpad window if it has focus; otherwise brings one up.
+    #[serde(rename = "scratchpad.toggle")]
+    ToggleScratchpad {},
     /// Moves a floating window's top-left corner.
     #[serde(rename = "window.move_floating")]
     MoveFloating { window_id: WindowId, x: i32, y: i32 },
@@ -80,11 +83,7 @@ pub enum Command {
     Resize { direction: Direction, amount: i32 },
     /// Moves one particular edge of a window; positive is right or down.
     #[serde(rename = "layout.move_edge")]
-    MoveEdge {
-        window_id: WindowId,
-        edge: Direction,
-        delta: i32,
-    },
+    MoveEdge { window_id: WindowId, edge: Direction, delta: i32 },
     /// Chooses the split axis for the next tiled window only. `None` cancels.
     #[serde(rename = "layout.split_next")]
     SplitNext { axis: Option<Axis> },
@@ -103,6 +102,9 @@ impl Command {
         "window.place",
         "window.move_to_workspace",
         "window.toggle_floating",
+        "window.toggle_sticky",
+        "window.move_to_scratchpad",
+        "scratchpad.toggle",
         "window.move_floating",
         "window.toggle_maximized",
         "window.toggle_fullscreen",
@@ -150,7 +152,7 @@ impl std::error::Error for CommandError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Zoom {
-    /// Fills the workspace area inside the outer gap.
+    /// Fills the usable area inside the outer gap.
     Maximized,
     /// Fills the output, without a border.
     Fullscreen,
@@ -181,17 +183,11 @@ impl Workspace {
     }
 
     fn float(&self, id: WindowId) -> Option<Rect> {
-        self.floating
-            .iter()
-            .find(|(w, _)| *w == id)
-            .map(|(_, r)| *r)
+        self.floating.iter().find(|(w, _)| *w == id).map(|(_, r)| *r)
     }
 
     fn float_mut(&mut self, id: WindowId) -> Option<&mut Rect> {
-        self.floating
-            .iter_mut()
-            .find(|(w, _)| *w == id)
-            .map(|(_, r)| r)
+        self.floating.iter_mut().find(|(w, _)| *w == id).map(|(_, r)| r)
     }
 
     /// Focuses a window: raises it if floating, and leaves any zoom that
@@ -209,12 +205,7 @@ impl Workspace {
     fn insert_tiled(&mut self, id: WindowId, area: Rect, params: &LayoutParams) {
         let axis = self.next_split.take();
         // Split the last focused tile, even if a floating window has focus.
-        let target = self
-            .history
-            .iter()
-            .rev()
-            .find(|w| self.tree.contains(**w))
-            .copied();
+        let target = self.history.iter().rev().find(|w| self.tree.contains(**w)).copied();
         self.tree.insert(id, target, axis, area, params);
     }
 
@@ -229,6 +220,12 @@ impl Workspace {
         }
         float
     }
+}
+
+/// Geometry for a tile that floats for the first time: three quarters of its
+/// size, in the same place.
+fn default_float(tile: Rect) -> Rect {
+    Rect { w: tile.w * 3 / 4, h: tile.h * 3 / 4, ..tile }.centered_on(tile.center())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -252,11 +249,20 @@ pub struct Placement {
 #[derive(Debug, Clone)]
 pub struct Model {
     params: LayoutParams,
+    /// The whole output.
+    output: Rect,
+    /// The part of it not reserved by bars.
     area: Rect,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
     active: WorkspaceId,
     /// Last floating geometry of windows that are now tiled.
     remembered: BTreeMap<WindowId, Rect>,
+    /// Hidden scratchpad windows, next to be shown first.
+    scratchpad: Vec<(WindowId, Rect)>,
+    /// Windows on a workspace that came from the scratchpad.
+    scratch_shown: BTreeSet<WindowId>,
+    /// Always floating.
+    sticky: BTreeSet<WindowId>,
     next_window: u64,
     revision: u64,
 }
@@ -266,10 +272,14 @@ impl Model {
         let active = WorkspaceId(1);
         Self {
             params,
+            output: area,
             area,
             workspaces: BTreeMap::from([(active, Workspace::default())]),
             active,
             remembered: BTreeMap::new(),
+            scratchpad: Vec::new(),
+            scratch_shown: BTreeSet::new(),
+            sticky: BTreeSet::new(),
             next_window: 1,
             revision: 0,
         }
@@ -286,16 +296,11 @@ impl Model {
 
     /// Workspaces with their tiled trees and floating windows, bottom first.
     pub fn workspaces(&self) -> impl Iterator<Item = (WorkspaceId, &Tree, &[(WindowId, Rect)])> {
-        self.workspaces
-            .iter()
-            .map(|(id, ws)| (*id, &ws.tree, ws.floating.as_slice()))
+        self.workspaces.iter().map(|(id, ws)| (*id, &ws.tree, ws.floating.as_slice()))
     }
 
     pub fn workspace_of(&self, id: WindowId) -> Option<WorkspaceId> {
-        self.workspaces
-            .iter()
-            .find(|(_, ws)| ws.contains(id))
-            .map(|(n, _)| *n)
+        self.workspaces.iter().find(|(_, ws)| ws.contains(id)).map(|(n, _)| *n)
     }
 
     pub fn focused(&self) -> Option<WindowId> {
@@ -317,11 +322,7 @@ impl Model {
     /// floating window that has focus, such as the application's own dialog.
     pub fn placements(&self) -> Vec<Placement> {
         let ws = self.current();
-        let place = |window_id, rect, kind| Placement {
-            window_id,
-            rect,
-            kind,
-        };
+        let place = |window_id, rect, kind| Placement { window_id, rect, kind };
         let mut out: Vec<Placement> = match ws.zoom {
             None => ws
                 .tree
@@ -333,7 +334,7 @@ impl Model {
                 let rect = self.area.inset(self.params.gap_outer);
                 vec![place(id, rect, WindowKind::Maximized)]
             }
-            Some((id, Zoom::Fullscreen)) => vec![place(id, self.area, WindowKind::Fullscreen)],
+            Some((id, Zoom::Fullscreen)) => vec![place(id, self.output, WindowKind::Fullscreen)],
         };
         for (id, rect) in &ws.floating {
             let shown = match ws.zoom {
@@ -359,9 +360,19 @@ impl Model {
         !zoomed && (ws.float(id).is_some() || ws.tree.has_divider(id, edge))
     }
 
+    /// Sets the output's rectangle; all of it is usable until told otherwise.
     pub fn set_area(&mut self, area: Rect) {
+        if self.output != area {
+            self.output = area;
+            self.revision += 1;
+        }
+        self.set_usable(area);
+    }
+
+    /// Sets the part of the output that bars leave free.
+    pub fn set_usable(&mut self, area: Rect) -> bool {
         if self.area == area {
-            return;
+            return false;
         }
         self.area = area;
         for ws in self.workspaces.values_mut() {
@@ -370,6 +381,7 @@ impl Model {
             }
         }
         self.revision += 1;
+        true
     }
 
     /// Adds a tiled window to the active workspace and focuses it. If a
@@ -391,9 +403,7 @@ impl Model {
     /// parent) or on the output, and focuses it.
     pub fn add_floating(&mut self, w: i32, h: i32, over: Option<WindowId>) -> WindowId {
         let id = self.new_id();
-        let around = over
-            .and_then(|o| self.placement(o))
-            .map_or(self.area, |p| p.rect);
+        let around = over.and_then(|o| self.placement(o)).map_or(self.area, |p| p.rect);
         let rect = Rect::new(0, 0, w.max(1), h.max(1)).centered_on(around.center());
         let rect = rect.fit_into(self.area);
         let ws = self.current_mut();
@@ -410,13 +420,16 @@ impl Model {
     }
 
     pub fn remove_window(&mut self, id: WindowId) -> bool {
-        let Some(workspace) = self.workspace_of(id) else {
-            return false;
-        };
-        if let Some(ws) = self.workspaces.get_mut(&workspace) {
+        if let Some(ws) = self.workspaces.values_mut().find(|ws| ws.contains(id)) {
             ws.remove(id);
+        } else if self.is_in_scratchpad(id) {
+            self.scratchpad.retain(|(w, _)| *w != id);
+        } else {
+            return false;
         }
         self.remembered.remove(&id);
+        self.sticky.remove(&id);
+        self.scratch_shown.remove(&id);
         self.drop_empty();
         self.revision += 1;
         true
@@ -461,15 +474,15 @@ impl Model {
     /// Where a window dropped at this point would go, if anywhere.
     pub fn drop_target(&self, dragged: WindowId, x: f64, y: f64) -> Option<DropTarget> {
         let ws = self.current();
-        if ws.zoom.is_some() || !self.area.contains(x, y) {
+        let hidden = self.workspace_of(dragged).is_none();
+        if hidden || ws.zoom.is_some() || !self.area.contains(x, y) {
             return None;
         }
         let others = ws.tree.windows().iter().any(|w| *w != dragged);
         if !others {
             // Nothing to aim at; useful only when coming from elsewhere.
-            return (!ws.tree.contains(dragged)).then_some(DropTarget::Workspace {
-                side: Direction::Right,
-            });
+            return (!ws.tree.contains(dragged))
+                .then_some(DropTarget::Workspace { side: Direction::Right });
         }
 
         // Workspace edges win over the tiles beneath them.
@@ -488,11 +501,8 @@ impl Model {
             return Some(DropTarget::Workspace { side });
         }
 
-        let (window_id, r) = ws
-            .tree
-            .layout(self.area, &self.params)
-            .into_iter()
-            .find(|(_, r)| r.contains(x, y))?;
+        let (window_id, r) =
+            ws.tree.layout(self.area, &self.params).into_iter().find(|(_, r)| r.contains(x, y))?;
         if window_id == dragged {
             return None;
         }
@@ -538,11 +548,13 @@ impl Model {
             Command::Place { window_id, target } => self.place(window_id, target)?,
             Command::MoveToWorkspace { workspace } => self.move_to_workspace(workspace)?,
             Command::ToggleFloating {} => self.toggle_floating(),
+            Command::ToggleSticky {} => self.toggle_sticky(),
+            Command::MoveToScratchpad {} => self.hide_in_scratchpad(),
+            Command::ToggleScratchpad {} => self.toggle_scratchpad(),
             Command::MoveFloating { window_id, x, y } => {
                 let area = self.area;
-                let workspace = self
-                    .workspace_of(window_id)
-                    .ok_or(CommandError::NoSuchWindow(window_id))?;
+                let workspace =
+                    self.workspace_of(window_id).ok_or(CommandError::NoSuchWindow(window_id))?;
                 let rect = self
                     .workspaces
                     .get_mut(&workspace)
@@ -554,11 +566,9 @@ impl Model {
             Command::ToggleMaximized {} => self.toggle_zoom(Zoom::Maximized),
             Command::ToggleFullscreen {} => self.toggle_zoom(Zoom::Fullscreen),
             Command::Resize { direction, amount } => self.resize_focused(direction, amount)?,
-            Command::MoveEdge {
-                window_id,
-                edge,
-                delta,
-            } => self.move_edge(window_id, edge, delta)?,
+            Command::MoveEdge { window_id, edge, delta } => {
+                self.move_edge(window_id, edge, delta)?
+            }
             Command::SplitNext { axis } => {
                 std::mem::replace(&mut self.current_mut().next_split, axis) != axis
             }
@@ -596,11 +606,7 @@ impl Model {
             && let Some(id) = ws.focused()
             && let Some(rect) = ws.float_mut(id)
         {
-            let step = if direction.is_forward() {
-                FLOAT_STEP
-            } else {
-                -FLOAT_STEP
-            };
+            let step = if direction.is_forward() { FLOAT_STEP } else { -FLOAT_STEP };
             let mut moved = *rect;
             match direction.axis() {
                 Axis::Horizontal => moved.x += step,
@@ -616,9 +622,11 @@ impl Model {
     }
 
     fn focus(&mut self, id: WindowId) -> Result<bool, CommandError> {
-        let workspace = self
-            .workspace_of(id)
-            .ok_or(CommandError::NoSuchWindow(id))?;
+        if self.is_in_scratchpad(id) {
+            self.show_from_scratchpad(id);
+            return Ok(true);
+        }
+        let workspace = self.workspace_of(id).ok_or(CommandError::NoSuchWindow(id))?;
         if self.focused() == Some(id) {
             return Ok(false);
         }
@@ -633,12 +641,7 @@ impl Model {
             return false;
         };
         let floating = ws.float(focused).is_some();
-        let other = ws
-            .history
-            .iter()
-            .rev()
-            .find(|w| ws.float(**w).is_some() != floating)
-            .copied();
+        let other = ws.history.iter().rev().find(|w| ws.float(**w).is_some() != floating).copied();
         if let Some(id) = other {
             ws.touch(id);
         }
@@ -646,9 +649,7 @@ impl Model {
     }
 
     fn place(&mut self, id: WindowId, target: DropTarget) -> Result<bool, CommandError> {
-        let source = self
-            .workspace_of(id)
-            .ok_or(CommandError::NoSuchWindow(id))?;
+        let source = self.workspace_of(id).ok_or(CommandError::NoSuchWindow(id))?;
         let ratio = self.params.split_ratio;
         let tree = &self.current().tree;
         match target {
@@ -669,13 +670,12 @@ impl Model {
             return Ok(true);
         }
 
-        let float = self
-            .workspaces
-            .get_mut(&source)
-            .and_then(|ws| ws.remove(id));
+        let float = self.workspaces.get_mut(&source).and_then(|ws| ws.remove(id));
         if let Some(rect) = float {
             self.remembered.insert(id, rect);
         }
+        self.sticky.remove(&id);
+        self.scratch_shown.remove(&id);
         let ws = self.current_mut();
         match target {
             DropTarget::Edge { window_id, side } => {
@@ -702,22 +702,88 @@ impl Model {
             ws.floating.retain(|(w, _)| *w != id);
             ws.insert_tiled(id, area, &params);
             self.remembered.insert(id, rect);
+            self.sticky.remove(&id);
+            self.scratch_shown.remove(&id);
         } else {
-            // First time: three quarters of the tile, in the middle of it.
-            let rect = remembered.unwrap_or_else(|| {
-                let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
-                Rect {
-                    w: tile.w * 3 / 4,
-                    h: tile.h * 3 / 4,
-                    ..tile
-                }
-                .centered_on(tile.center())
-            });
+            let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
+            let rect = remembered.unwrap_or_else(|| default_float(tile));
             ws.tree.remove(id);
-            ws.floating
-                .push((id, rect.keep_reachable(area, FLOAT_REACH)));
+            ws.floating.push((id, rect.keep_reachable(area, FLOAT_REACH)));
         }
         true
+    }
+
+    fn toggle_sticky(&mut self) -> bool {
+        let Some(id) = self.focused().filter(|id| self.current().float(*id).is_some()) else {
+            return false;
+        };
+        if !self.sticky.remove(&id) {
+            self.sticky.insert(id);
+        }
+        true
+    }
+
+    pub fn is_sticky(&self, id: WindowId) -> bool {
+        self.sticky.contains(&id)
+    }
+
+    /// Whether a window is hidden in the scratchpad right now.
+    pub fn is_in_scratchpad(&self, id: WindowId) -> bool {
+        self.scratchpad.iter().any(|(w, _)| *w == id)
+    }
+
+    fn hide_in_scratchpad(&mut self) -> bool {
+        let Some(id) = self.focused() else {
+            return false;
+        };
+        let (area, params) = (self.area, self.params);
+        let remembered = self.remembered.remove(&id);
+        let ws = self.current_mut();
+        let tile = ws.tree.rect_of(id, area, &params).unwrap_or(area);
+        let float = ws.remove(id).or(remembered).unwrap_or_else(|| default_float(tile));
+        self.scratch_shown.remove(&id);
+        self.sticky.remove(&id);
+        self.scratchpad.push((id, float));
+        true
+    }
+
+    fn show_from_scratchpad(&mut self, id: WindowId) {
+        let Some(i) = self.scratchpad.iter().position(|(w, _)| *w == id) else {
+            return;
+        };
+        let (_, rect) = self.scratchpad.remove(i);
+        let rect = rect.keep_reachable(self.area, FLOAT_REACH);
+        self.scratch_shown.insert(id);
+        let ws = self.current_mut();
+        ws.floating.push((id, rect));
+        ws.touch(id);
+    }
+
+    fn toggle_scratchpad(&mut self) -> bool {
+        let shown = |id: &WindowId| self.scratch_shown.contains(id);
+        if self.focused().is_some_and(|id| shown(&id)) {
+            return self.hide_in_scratchpad();
+        }
+        // One left open here is focused; one left elsewhere is fetched.
+        let here = self.current().history.iter().rev().find(|id| shown(id)).copied();
+        if let Some(id) = here {
+            self.current_mut().touch(id);
+            return true;
+        }
+        if let Some(id) = self.scratch_shown.first().copied() {
+            let source = self.workspaces.values_mut().find(|ws| ws.contains(id));
+            if let Some(rect) = source.and_then(|ws| ws.remove(id)) {
+                self.scratchpad.push((id, rect));
+                self.show_from_scratchpad(id);
+                self.drop_empty();
+                return true;
+            }
+        }
+        let next = self.scratchpad.first().map(|(id, _)| *id);
+        if let Some(id) = next {
+            self.show_from_scratchpad(id);
+        }
+        next.is_some()
     }
 
     fn toggle_zoom(&mut self, zoom: Zoom) -> bool {
@@ -725,11 +791,7 @@ impl Model {
             return false;
         };
         let ws = self.current_mut();
-        ws.zoom = if ws.zoom == Some((id, zoom)) {
-            None
-        } else {
-            Some((id, zoom))
-        };
+        ws.zoom = if ws.zoom == Some((id, zoom)) { None } else { Some((id, zoom)) };
         true
     }
 
@@ -795,7 +857,20 @@ impl Model {
         if workspace == self.active {
             return Ok(false);
         }
-        self.workspaces.entry(workspace).or_default();
+        // Sticky windows come along, without taking focus from what is there.
+        let mut carried = Vec::new();
+        let sticky = &self.sticky;
+        if let Some(ws) = self.workspaces.get_mut(&self.active) {
+            let ids: Vec<_> = ws.floating.iter().map(|(w, _)| *w).collect();
+            for id in ids.into_iter().filter(|id| sticky.contains(id)) {
+                carried.extend(ws.remove(id).map(|rect| (id, rect)));
+            }
+        }
+        let ws = self.workspaces.entry(workspace).or_default();
+        for (id, rect) in carried {
+            ws.floating.push((id, rect));
+            ws.history.insert(0, id);
+        }
         self.active = workspace;
         self.drop_empty();
         Ok(true)
@@ -810,6 +885,8 @@ impl Model {
             return Ok(false);
         };
         let (area, params) = (self.area, self.params);
+        // Being sent to one workspace contradicts being on all of them.
+        self.sticky.remove(&id);
         let float = self.current_mut().remove(id);
         let ws = self.workspaces.entry(workspace).or_default();
         match float {
@@ -822,7 +899,6 @@ impl Model {
 
     fn drop_empty(&mut self) {
         let active = self.active;
-        self.workspaces
-            .retain(|id, ws| *id == active || !ws.is_empty());
+        self.workspaces.retain(|id, ws| *id == active || !ws.is_empty());
     }
 }

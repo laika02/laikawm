@@ -55,6 +55,19 @@ A floating client has the last word on its size. When it has acknowledged our
 latest configure and drawn something else, `adopt_client_size` takes that
 size into the model.
 
+## Layers
+
+`layers.rs` handles wlr-layer-shell on top of Smithay's `LayerMap`. Bars
+reduce the model's *usable* area; fullscreen uses the whole output and hides
+all layers but the overlay. `keyboard_target` decides who gets the keyboard:
+an exclusive layer, then a layer the user clicked, then the focused window.
+
+## Scratchpad and sticky windows
+
+A window hidden in the scratchpad belongs to no workspace. One shown from it
+is an ordinary floating window that the model remembers as such; tiling it
+ends that. Sticky windows move along when the active workspace changes.
+
 ## Drags
 
 `drag.rs` owns Mod+drag and client-requested move/resize. Clients get no

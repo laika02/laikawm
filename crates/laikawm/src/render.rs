@@ -3,16 +3,17 @@ use smithay::{
     backend::renderer::{
         Frame, Renderer,
         element::{
-            Kind,
+            AsRenderElements, Kind,
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             utils::CropRenderElement,
         },
         gles::GlesRenderer,
     },
-    desktop::PopupManager,
+    desktop::{PopupManager, layer_map_for_output},
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    wayland::shell::wlr_layer::Layer,
 };
 use wm_core::Rect;
 
@@ -49,7 +50,19 @@ impl State {
     pub fn render(&mut self) -> Result<bool> {
         let scale = Scale::from(self.output.current_scale().fractional_scale());
         let focused = self.model.focused();
+        let (above, below) = self.shown_layers();
+        let map = layer_map_for_output(&self.output);
         let renderer = self.backend.renderer();
+        let mut draw_layers = |layers: &[Layer], out: &mut Vec<Element>| {
+            for layer in layers.iter().flat_map(|l| map.layers_on(*l).rev()) {
+                let Some(geometry) = map.layer_geometry(layer) else { continue };
+                let at = geometry.loc.to_physical_precise_round(scale);
+                out.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
+            }
+        };
+        let (mut overlay, mut underlay) = (Vec::new(), Vec::new());
+        draw_layers(above, &mut overlay);
+        draw_layers(below, &mut underlay);
 
         // Front to back.
         let mut popups: Vec<Element> = Vec::new();
@@ -99,11 +112,7 @@ impl State {
             if mapped.border_width() == 0 {
                 continue;
             }
-            let color = if focused == Some(*id) {
-                FOCUSED
-            } else {
-                UNFOCUSED
-            };
+            let color = if focused == Some(*id) { FOCUSED } else { UNFOCUSED };
             for (buffer, strip) in mapped.border.iter_mut().zip(border_strips(mapped.rect)) {
                 buffer.update(Size::from((strip.w, strip.h)), color);
                 let at: Point<i32, Logical> = (strip.x, strip.y).into();
@@ -127,7 +136,9 @@ impl State {
                 Kind::Unspecified,
             )));
         }
+        popups.append(&mut overlay);
         popups.append(&mut tiles);
+        popups.append(&mut underlay);
 
         // The buffer age can only be queried while the EGL surface is current,
         // and importing client buffers above made the context current without
@@ -155,9 +166,7 @@ impl State {
         let Some(damage) = damage else {
             return Ok(false);
         };
-        self.backend
-            .submit(Some(&damage))
-            .map_err(|e| anyhow!("submit: {e}"))?;
+        self.backend.submit(Some(&damage)).map_err(|e| anyhow!("submit: {e}"))?;
         Ok(true)
     }
 }

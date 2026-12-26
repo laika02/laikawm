@@ -1,30 +1,14 @@
 use proptest::prelude::*;
 use wm_core::*;
 
-const AREA: Rect = Rect {
-    x: 0,
-    y: 0,
-    w: 1000,
-    h: 600,
-};
+const AREA: Rect = Rect { x: 0, y: 0, w: 1000, h: 600 };
 
 fn model() -> Model {
-    Model::new(
-        AREA,
-        LayoutParams {
-            gap_inner: 0,
-            gap_outer: 0,
-            split_ratio: 0.5,
-        },
-    )
+    Model::new(AREA, LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5 })
 }
 
 fn rect(m: &Model, id: WindowId) -> Rect {
-    m.placements()
-        .into_iter()
-        .find(|p| p.window_id == id)
-        .expect("visible")
-        .rect
+    m.placements().into_iter().find(|p| p.window_id == id).expect("visible").rect
 }
 
 fn focus(m: &mut Model, id: WindowId) {
@@ -32,11 +16,7 @@ fn focus(m: &mut Model, id: WindowId) {
 }
 
 fn resize(m: &mut Model, direction: Direction) -> Outcome {
-    m.apply(&Command::Resize {
-        direction,
-        amount: 20,
-    })
-    .unwrap()
+    m.apply(&Command::Resize { direction, amount: 20 }).unwrap()
 }
 
 #[test]
@@ -52,10 +32,7 @@ fn dwindle_alternates_by_shape() {
 fn split_next_applies_once() {
     let mut m = model();
     m.add_window();
-    m.apply(&Command::SplitNext {
-        axis: Some(Axis::Vertical),
-    })
-    .unwrap();
+    m.apply(&Command::SplitNext { axis: Some(Axis::Vertical) }).unwrap();
     let b = m.add_window();
     assert_eq!(rect(&m, b), Rect::new(0, 300, 1000, 300));
     let c = m.add_window();
@@ -83,10 +60,7 @@ fn resize_moves_divider_the_same_way_from_both_sides() {
 fn resize_vertical_from_both_sides() {
     let mut m = model();
     let a = m.add_window();
-    m.apply(&Command::SplitNext {
-        axis: Some(Axis::Vertical),
-    })
-    .unwrap();
+    m.apply(&Command::SplitNext { axis: Some(Axis::Vertical) }).unwrap();
     let b = m.add_window();
     for id in [a, b] {
         focus(&mut m, id);
@@ -117,17 +91,11 @@ fn resize_middle_tile_prefers_the_boundary_in_that_direction() {
     let mut m = model();
     let a = m.add_window();
     let b = m.add_window();
-    m.apply(&Command::SplitNext {
-        axis: Some(Axis::Horizontal),
-    })
-    .unwrap();
+    m.apply(&Command::SplitNext { axis: Some(Axis::Horizontal) }).unwrap();
     let c = m.add_window();
     focus(&mut m, b);
     resize(&mut m, Direction::Right);
-    assert_eq!(
-        (rect(&m, a).w, rect(&m, b).w, rect(&m, c).w),
-        (500, 270, 230)
-    );
+    assert_eq!((rect(&m, a).w, rect(&m, b).w, rect(&m, c).w), (500, 270, 230));
     resize(&mut m, Direction::Left);
     assert_eq!(rect(&m, a).w, 480);
 }
@@ -147,19 +115,13 @@ fn swap_keeps_ratios_and_move_restructures() {
     let (a, b) = (m.add_window(), m.add_window());
     focus(&mut m, a);
     resize(&mut m, Direction::Right);
-    m.apply(&Command::Swap {
-        direction: Direction::Right,
-    })
-    .unwrap();
+    m.apply(&Command::Swap { direction: Direction::Right }).unwrap();
     assert_eq!((rect(&m, b).w, rect(&m, a).x), (520, 520));
 
     let mut m = model();
     let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
     focus(&mut m, a);
-    m.apply(&Command::Move {
-        direction: Direction::Right,
-    })
-    .unwrap();
+    m.apply(&Command::Move { direction: Direction::Right }).unwrap();
     assert_eq!(rect(&m, b), Rect::new(0, 0, 500, 300));
     assert_eq!(rect(&m, a), Rect::new(500, 0, 500, 300));
     assert_eq!(rect(&m, c), Rect::new(0, 300, 1000, 300));
@@ -168,23 +130,13 @@ fn swap_keeps_ratios_and_move_restructures() {
 #[test]
 fn edge_insertion_ignores_tile_shape() {
     let ids: Vec<_> = (1..=4).map(WindowId).collect();
-    let p = LayoutParams {
-        gap_inner: 0,
-        gap_outer: 0,
-        split_ratio: 0.5,
-    };
+    let p = LayoutParams { gap_inner: 0, gap_outer: 0, split_ratio: 0.5 };
     let mut t = Tree::default();
     t.insert(ids[0], None, None, AREA, &p);
     assert!(t.insert_beside(ids[1], ids[0], Direction::Up, 0.5));
-    assert_eq!(
-        t.rect_of(ids[1], AREA, &p),
-        Some(Rect::new(0, 0, 1000, 300))
-    );
+    assert_eq!(t.rect_of(ids[1], AREA, &p), Some(Rect::new(0, 0, 1000, 300)));
     assert!(t.insert_beside(ids[2], ids[0], Direction::Left, 0.5));
-    assert_eq!(
-        t.rect_of(ids[2], AREA, &p),
-        Some(Rect::new(0, 300, 500, 300))
-    );
+    assert_eq!(t.rect_of(ids[2], AREA, &p), Some(Rect::new(0, 300, 500, 300)));
     assert!(t.insert_at_root(ids[3], Direction::Left, 0.5));
     assert_eq!(t.rect_of(ids[3], AREA, &p), Some(Rect::new(0, 0, 500, 600)));
     assert!(!t.insert_at_root(ids[3], Direction::Left, 0.5));
@@ -194,19 +146,12 @@ fn edge_insertion_ignores_tile_shape() {
 fn workspaces_are_dynamic() {
     let mut m = model();
     let a = m.add_window();
-    let go = |m: &mut Model, n| {
-        m.apply(&Command::SelectWorkspace {
-            workspace: WorkspaceId(n),
-        })
-    };
+    let go = |m: &mut Model, n| m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(n) });
     go(&mut m, 5).unwrap();
     assert!(m.placements().is_empty());
     go(&mut m, 1).unwrap();
     assert_eq!(m.workspaces().count(), 1, "empty workspace 5 is gone");
-    m.apply(&Command::MoveToWorkspace {
-        workspace: WorkspaceId(3),
-    })
-    .unwrap();
+    m.apply(&Command::MoveToWorkspace { workspace: WorkspaceId(3) }).unwrap();
     assert_eq!(m.workspace_of(a), Some(WorkspaceId(3)));
     assert_eq!(m.focused(), None);
     focus(&mut m, a);
@@ -230,42 +175,12 @@ fn drop_zones() {
     let (a, b) = (m.add_window(), m.add_window());
     let at = |m: &Model, x, y| m.drop_target(a, x, y);
     // b occupies 500..1000 by 0..600.
-    assert_eq!(
-        at(&m, 750.0, 300.0),
-        Some(DropTarget::Swap { window_id: b })
-    );
-    assert_eq!(
-        at(&m, 510.0, 300.0),
-        Some(DropTarget::Edge {
-            window_id: b,
-            side: Left
-        })
-    );
-    assert_eq!(
-        at(&m, 950.0, 300.0),
-        Some(DropTarget::Edge {
-            window_id: b,
-            side: Right
-        })
-    );
-    assert_eq!(
-        at(&m, 750.0, 60.0),
-        Some(DropTarget::Edge {
-            window_id: b,
-            side: Up
-        })
-    );
-    assert_eq!(
-        at(&m, 750.0, 540.0),
-        Some(DropTarget::Edge {
-            window_id: b,
-            side: Down
-        })
-    );
-    assert_eq!(
-        at(&m, 995.0, 300.0),
-        Some(DropTarget::Workspace { side: Right })
-    );
+    assert_eq!(at(&m, 750.0, 300.0), Some(DropTarget::Swap { window_id: b }));
+    assert_eq!(at(&m, 510.0, 300.0), Some(DropTarget::Edge { window_id: b, side: Left }));
+    assert_eq!(at(&m, 950.0, 300.0), Some(DropTarget::Edge { window_id: b, side: Right }));
+    assert_eq!(at(&m, 750.0, 60.0), Some(DropTarget::Edge { window_id: b, side: Up }));
+    assert_eq!(at(&m, 750.0, 540.0), Some(DropTarget::Edge { window_id: b, side: Down }));
+    assert_eq!(at(&m, 995.0, 300.0), Some(DropTarget::Workspace { side: Right }));
     assert_eq!(at(&m, 750.0, 5.0), Some(DropTarget::Workspace { side: Up }));
     assert_eq!(at(&m, 250.0, 300.0), None, "over itself");
     assert_eq!(at(&m, -5.0, 300.0), None);
@@ -278,40 +193,18 @@ fn drop_zones() {
 fn drops() {
     let mut m = model();
     let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
-    place(
-        &mut m,
-        c,
-        DropTarget::Edge {
-            window_id: a,
-            side: Direction::Up,
-        },
-    );
+    place(&mut m, c, DropTarget::Edge { window_id: a, side: Direction::Up });
     assert_eq!(rect(&m, c), Rect::new(0, 0, 500, 300));
     assert_eq!(rect(&m, b), Rect::new(500, 0, 500, 600));
-    place(
-        &mut m,
-        a,
-        DropTarget::Workspace {
-            side: Direction::Down,
-        },
-    );
+    place(&mut m, a, DropTarget::Workspace { side: Direction::Down });
     assert_eq!(rect(&m, a), Rect::new(0, 300, 1000, 300));
     let old = rect(&m, b);
     place(&mut m, a, DropTarget::Swap { window_id: b });
     assert_eq!(rect(&m, a), old);
 
     let before = m.placements();
-    let onto_itself = DropTarget::Edge {
-        window_id: a,
-        side: Direction::Up,
-    };
-    assert!(
-        m.apply(&Command::Place {
-            window_id: a,
-            target: onto_itself
-        })
-        .is_err()
-    );
+    let onto_itself = DropTarget::Edge { window_id: a, side: Direction::Up };
+    assert!(m.apply(&Command::Place { window_id: a, target: onto_itself }).is_err());
     assert_eq!(m.placements(), before);
 }
 
@@ -319,10 +212,7 @@ fn drops() {
 fn drop_after_switching_workspace() {
     let mut m = model();
     let a = m.add_window();
-    m.apply(&Command::SelectWorkspace {
-        workspace: WorkspaceId(2),
-    })
-    .unwrap();
+    m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(2) }).unwrap();
     let target = m.drop_target(a, 500.0, 300.0).unwrap();
     place(&mut m, a, target);
     assert_eq!(rect(&m, a), AREA);
@@ -335,12 +225,7 @@ fn floating_round_trip_remembers_geometry() {
     let (a, b) = (m.add_window(), m.add_window());
     m.apply(&Command::ToggleFloating {}).unwrap();
     assert_eq!(rect(&m, a), AREA);
-    m.apply(&Command::MoveFloating {
-        window_id: b,
-        x: 33,
-        y: 44,
-    })
-    .unwrap();
+    m.apply(&Command::MoveFloating { window_id: b, x: 33, y: 44 }).unwrap();
     let float = rect(&m, b);
     m.apply(&Command::ToggleFloating {}).unwrap();
     assert_eq!(rect(&m, b), Rect::new(500, 0, 500, 600));
@@ -348,14 +233,7 @@ fn floating_round_trip_remembers_geometry() {
     assert_eq!(rect(&m, b), float);
     m.apply(&Command::FocusOtherLayer {}).unwrap();
     assert_eq!(m.focused(), Some(a));
-    assert!(
-        m.apply(&Command::MoveFloating {
-            window_id: a,
-            x: 0,
-            y: 0
-        })
-        .is_err()
-    );
+    assert!(m.apply(&Command::MoveFloating { window_id: a, x: 0, y: 0 }).is_err());
 }
 
 #[test]
@@ -364,12 +242,7 @@ fn floating_edges_and_client_sizes() {
     let d = m.add_floating(200, 100, None);
     assert_eq!(rect(&m, d), Rect::new(400, 250, 200, 100));
     let edge = |m: &mut Model, edge, delta| {
-        m.apply(&Command::MoveEdge {
-            window_id: d,
-            edge,
-            delta,
-        })
-        .unwrap()
+        m.apply(&Command::MoveEdge { window_id: d, edge, delta }).unwrap()
     };
     edge(&mut m, Direction::Left, -50);
     assert_eq!(rect(&m, d), Rect::new(350, 250, 250, 100));
@@ -378,12 +251,7 @@ fn floating_edges_and_client_sizes() {
     assert_eq!(rect(&m, d), Rect::new(400, 250, 200, 100));
     edge(&mut m, Direction::Right, i32::MIN);
     assert_eq!(rect(&m, d).w, MIN_TILE);
-    m.apply(&Command::MoveFloating {
-        window_id: d,
-        x: i32::MAX,
-        y: i32::MIN,
-    })
-    .unwrap();
+    m.apply(&Command::MoveFloating { window_id: d, x: i32::MAX, y: i32::MIN }).unwrap();
     assert!(rect(&m, d).x < 1000 && rect(&m, d).y == 0);
 }
 
@@ -395,19 +263,9 @@ fn fullscreen_hides_all_but_a_focused_dialog() {
     assert_eq!(m.placements().len(), 1);
     assert_eq!(rect(&m, b), AREA);
     let late = m.add_window();
-    assert_eq!(
-        m.focused(),
-        Some(b),
-        "a new tile must not interrupt fullscreen"
-    );
+    assert_eq!(m.focused(), Some(b), "a new tile must not interrupt fullscreen");
     let dialog = m.add_floating(100, 100, Some(b));
-    assert_eq!(
-        m.placements()
-            .iter()
-            .map(|p| p.window_id)
-            .collect::<Vec<_>>(),
-        [b, dialog]
-    );
+    assert_eq!(m.placements().iter().map(|p| p.window_id).collect::<Vec<_>>(), [b, dialog]);
     m.remove_window(dialog);
     m.apply(&Command::ToggleFullscreen {}).unwrap();
     assert_eq!(m.placements().len(), 3);
@@ -419,11 +277,68 @@ fn fullscreen_hides_all_but_a_focused_dialog() {
     focus(&mut m, a);
     assert_eq!(m.placements().len(), 3);
     // Clients on hidden workspaces cannot force themselves forward.
-    m.apply(&Command::SelectWorkspace {
-        workspace: WorkspaceId(9),
-    })
-    .unwrap();
+    m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(9) }).unwrap();
     assert!(!m.set_zoom(a, Some(Zoom::Fullscreen)));
+}
+
+#[test]
+fn scratchpad_cycles() {
+    let mut m = model();
+    let (a, b, c) = (m.add_window(), m.add_window(), m.add_window());
+    let toggle = |m: &mut Model| m.apply(&Command::ToggleScratchpad {}).unwrap();
+    assert_eq!(toggle(&mut m), Outcome::Unchanged, "empty scratchpad");
+    m.apply(&Command::MoveToScratchpad {}).unwrap();
+    m.apply(&Command::MoveToScratchpad {}).unwrap();
+    assert_eq!(m.placements().len(), 1);
+    assert_eq!(m.workspace_of(c), None);
+
+    toggle(&mut m);
+    assert_eq!(m.focused(), Some(c));
+    focus(&mut m, a);
+    toggle(&mut m);
+    assert_eq!(m.focused(), Some(c), "already open: focused, not hidden");
+    // Left open on workspace 1, it is fetched to workspace 2.
+    m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(2) }).unwrap();
+    toggle(&mut m);
+    assert_eq!(m.workspace_of(c), Some(WorkspaceId(2)));
+    toggle(&mut m);
+    assert!(m.is_in_scratchpad(c));
+    toggle(&mut m);
+    assert_eq!(m.focused(), Some(b), "the other one is next");
+
+    // Tiling a window takes it out of the scratchpad for good.
+    m.apply(&Command::ToggleFloating {}).unwrap();
+    toggle(&mut m);
+    assert_eq!(m.focused(), Some(c));
+    toggle(&mut m);
+    focus(&mut m, c);
+    assert!(m.placement(c).is_some(), "focusing by id brings it up");
+}
+
+#[test]
+fn sticky_windows_follow() {
+    let mut m = model();
+    let a = m.add_window();
+    m.apply(&Command::ToggleSticky {}).unwrap();
+    assert!(!m.is_sticky(a), "tiles cannot be sticky");
+    let s = m.add_floating(100, 100, None);
+    m.apply(&Command::ToggleSticky {}).unwrap();
+    let place = m.placement(s);
+    for n in [2, 1] {
+        m.apply(&Command::SelectWorkspace { workspace: WorkspaceId(n) }).unwrap();
+        assert_eq!(m.placement(s), place);
+    }
+    assert_eq!(m.focused(), Some(a), "it does not take focus along");
+}
+
+#[test]
+fn bars_shrink_tiles_but_not_fullscreen() {
+    let mut m = model();
+    let a = m.add_window();
+    assert!(m.set_usable(Rect::new(0, 30, 1000, 570)));
+    assert_eq!(rect(&m, a), Rect::new(0, 30, 1000, 570));
+    m.apply(&Command::ToggleFullscreen {}).unwrap();
+    assert_eq!(rect(&m, a), AREA);
 }
 
 #[test]
@@ -471,17 +386,17 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let ws = || (1u32..5).prop_map(WorkspaceId);
     let id = || (0u64..12).prop_map(WindowId);
-    let axis = prop_oneof![
-        Just(None),
-        Just(Some(Axis::Horizontal)),
-        Just(Some(Axis::Vertical))
-    ];
+    let axis = prop_oneof![Just(None), Just(Some(Axis::Horizontal)), Just(Some(Axis::Vertical))];
     let simple = prop_oneof![
         Just(Command::FocusOtherLayer {}),
         Just(Command::ToggleFloating {}),
         Just(Command::ToggleFloating {}),
         Just(Command::ToggleMaximized {}),
         Just(Command::ToggleFullscreen {}),
+        Just(Command::ToggleSticky {}),
+        Just(Command::MoveToScratchpad {}),
+        Just(Command::ToggleScratchpad {}),
+        Just(Command::ToggleScratchpad {}),
     ];
     let command = prop_oneof![
         3 => simple,
@@ -552,6 +467,7 @@ proptest! {
                 .workspaces()
                 .flat_map(|(_, t, f)| t.windows().into_iter().chain(f.iter().map(|(w, _)| *w)))
                 .collect();
+            all.extend(open.iter().filter(|w| m.is_in_scratchpad(**w)));
             all.sort();
             let mut expected = open.clone();
             expected.sort();

@@ -168,9 +168,7 @@ impl State {
                 let command = json!({ "method": method, "params": params });
                 let command: Command = serde_json::from_value(command)
                     .map_err(|e| RpcError::invalid_params(e.to_string()))?;
-                let outcome = self
-                    .apply(&command)
-                    .map_err(|e| RpcError::failed(e.to_string()))?;
+                let outcome = self.apply(&command).map_err(|e| RpcError::failed(e.to_string()))?;
                 Ok(json!({ "outcome": outcome, "revision": self.model.revision() }))
             }
             _ => Err(RpcError::method_not_found(method)),
@@ -204,6 +202,8 @@ impl State {
                     "workspace": self.model.workspace_of(*id),
                     "focused": focused == Some(*id),
                     "visible": m.visible,
+                    "sticky": self.model.is_sticky(*id),
+                    "scratchpad": self.model.is_in_scratchpad(*id),
                     "kind": m.kind,
                     // Target, border included; global logical pixels.
                     "rect": m.rect,
@@ -220,10 +220,7 @@ impl State {
                 json!({ "id": id, "active": active, "tree": tree, "floating": floating.iter().map(|(w, _)| w).collect::<Vec<_>>() })
             })
             .collect();
-        let mode = self
-            .output
-            .current_mode()
-            .map(|m| json!({ "w": m.size.w, "h": m.size.h }));
+        let mode = self.output.current_mode().map(|m| json!({ "w": m.size.w, "h": m.size.h }));
         json!({
             "revision": self.model.revision(),
             "output": {

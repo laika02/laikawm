@@ -7,7 +7,7 @@ use smithay::{
     },
     desktop::{
         PopupGrab, PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
-        find_popup_root_surface, get_popup_toplevel_coords,
+        find_popup_root_surface,
     },
     input::{
         Seat, SeatHandler, SeatState,
@@ -27,7 +27,7 @@ use smithay::{
             },
         },
     },
-    utils::{Point, Rectangle, Serial},
+    utils::Serial,
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -56,7 +56,7 @@ use smithay::{
 };
 use wm_core::{Direction, WindowId, Zoom};
 
-use crate::state::{ClientState, State, UnmappedWindow, toplevel_surface};
+use crate::state::{ClientState, State, UnmappedWindow};
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -65,10 +65,7 @@ impl CompositorHandler for State {
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // Every client is inserted with ClientState in State::new.
-        &client
-            .get_data::<ClientState>()
-            .expect("client without ClientState")
-            .compositor_state
+        &client.get_data::<ClientState>().expect("client without ClientState").compositor_state
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -89,7 +86,10 @@ impl CompositorHandler for State {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            self.toplevel_committed(&root);
+            match self.layer_for(&root) {
+                Some(layer) => self.layer_committed(&layer),
+                None => self.toplevel_committed(&root),
+            }
         }
         self.queue_redraw();
     }
@@ -143,7 +143,7 @@ impl XdgShellHandler for State {
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
-        if self.window_id(&root).is_none() {
+        if self.window_id(&root).is_none() && self.layer_for(&root).is_none() {
             return;
         }
         let Ok(mut grab): Result<PopupGrab<State>, _> =
@@ -236,33 +236,6 @@ impl State {
         }
         Some((self.window_id(surface)?, start.button))
     }
-
-    fn constrain_popup(&self, popup: &PopupSurface) {
-        let kind = PopupKind::Xdg(popup.clone());
-        let Ok(root) = find_popup_root_surface(&kind) else {
-            return;
-        };
-        let Some(mapped) = self
-            .windows
-            .values()
-            .find(|m| toplevel_surface(m).as_ref() == Some(&root))
-        else {
-            return;
-        };
-        let Some(mode) = self.output.current_mode() else {
-            return;
-        };
-        let scale = self.output.current_scale().fractional_scale();
-        let size = mode.size.to_f64().to_logical(scale).to_i32_floor();
-        // Positioners work relative to the parent's window geometry.
-        let content = mapped.content();
-        let mut target = Rectangle::from_size(size);
-        target.loc -= get_popup_toplevel_coords(&kind);
-        target.loc -= Point::from((content.x, content.y));
-        popup.with_pending_state(|state| {
-            state.geometry = state.positioner.get_unconstrained_geometry(target);
-        });
-    }
 }
 
 impl XdgDecorationHandler for State {
@@ -341,9 +314,7 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         kind: GrabType,
     ) {
-        let start = seat
-            .get_pointer()
-            .and_then(|p| Some((p.grab_start_data()?, p)));
+        let start = seat.get_pointer().and_then(|p| Some((p.grab_start_data()?, p)));
         match (kind, start) {
             (GrabType::Pointer, Some((start, pointer))) => {
                 let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);

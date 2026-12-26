@@ -10,12 +10,14 @@ import ctypes
 import json
 import os
 import pathlib
+import queue
 import shutil
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 BORDER = 2
@@ -26,7 +28,7 @@ KEY |= {c: 2 + i for i, c in enumerate("1234567890")}
 KEY |= {c: 16 + i for i, c in enumerate("qwertyuiop")}
 KEY |= {c: 30 + i for i, c in enumerate("asdfghjkl")}
 KEY |= {c: 44 + i for i, c in enumerate("zxcvbnm")}
-KEY |= {" ": 57, ".": 52, "down": 108, "up": 103}
+KEY |= {" ": 57, ".": 52, "down": 108, "up": 103, "-": 12}
 BTN_LEFT, BTN_RIGHT = 0x110, 0x111
 
 
@@ -283,6 +285,35 @@ class Session:
         errors = [line for line in log if "ERROR" in line]
         assert not errors, errors[:3]
         step("quit is clean, and nothing was logged as an error")
+
+
+class Gtk:
+    """Drives tests/gtk_client.py."""
+
+    def __init__(self, t):
+        script = pathlib.Path(__file__).with_name("gtk_client.py")
+        self.proc = t.start("gtk", [sys.executable, script], pipes=True, **t.inner_env)
+        self.lines, self.unread = queue.Queue(), []
+        reader = threading.Thread(
+            target=lambda: [self.lines.put(line.strip()) for line in self.proc.stdout], daemon=True
+        )
+        reader.start()
+
+    def tell(self, command):
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+
+    def expect(self, wanted):
+        """Waits for a line, in whatever order it comes; uses it up."""
+        end = time.monotonic() + 5
+        while wanted not in self.unread:
+            if time.monotonic() > end:
+                raise AssertionError(f"GTK never said {wanted!r}, only {self.unread}")
+            try:
+                self.unread.append(self.lines.get(timeout=0.1))
+            except queue.Empty:
+                pass
+        self.unread.remove(wanted)
 
 
 def main(doc, scenario):

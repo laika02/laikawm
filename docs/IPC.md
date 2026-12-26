@@ -28,6 +28,9 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `window.place` | `window_id`, `target` | `place ID ...` |
 | `window.focus_other_layer` | | `focus-layer` |
 | `window.toggle_floating` | | `float` |
+| `window.toggle_sticky` | | `sticky` |
+| `window.move_to_scratchpad` | | `scratchpad hide` |
+| `scratchpad.toggle` | | `scratchpad` |
 | `window.move_floating` | `window_id`, `x`, `y` | |
 | `window.toggle_maximized` | | `maximize` |
 | `window.toggle_fullscreen` | | `fullscreen` |

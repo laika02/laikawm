@@ -4,6 +4,7 @@ mod drag;
 mod handlers;
 mod input;
 mod ipc;
+mod layers;
 mod nested;
 mod render;
 mod state;
@@ -31,10 +32,7 @@ struct Options {
 
 fn parse_args() -> Result<Option<Options>> {
     let mut args = std::env::args().skip(1);
-    let mut options = Options {
-        mod_key: ModKey::Alt,
-        command: Vec::new(),
-    };
+    let mut options = Options { mod_key: ModKey::Alt, command: Vec::new() };
     let mut nested = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,10 +62,7 @@ fn main() -> Result<()> {
     };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,smithay=warn".into());
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 
     // Must precede any thread creation: this blocks the signals process-wide.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM, Signal::SIGCHLD])
@@ -80,11 +75,9 @@ fn main() -> Result<()> {
 
     event_loop
         .handle()
-        .insert_source(signals, |event, _, state: &mut State| {
-            match event.signal() {
-                Signal::SIGCHLD => state.reap_children(),
-                _ => state.quit(),
-            }
+        .insert_source(signals, |event, _, state: &mut State| match event.signal() {
+            Signal::SIGCHLD => state.reap_children(),
+            _ => state.quit(),
         })
         .map_err(|e| anyhow::anyhow!("signal source: {e}"))?;
 
