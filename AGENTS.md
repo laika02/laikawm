@@ -15,7 +15,7 @@ tools/remote.sh test --workspace      # same, on the owner's build host
 ## Rules
 
 - Never test in the owner's live session. `tests/harness.py` brings its
-  own headless Sway; use it or copy its isolation.
+  own headless labwc; use it or copy its isolation.
 - `wm-core` stays free of Wayland and graphics types. Every user action is a
   `wm_core::Command` through `State::apply`; do not add a second path.
 - Never block the event loop.
