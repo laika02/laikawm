@@ -95,7 +95,7 @@ pub struct Ghost {
     pub output: OutputId,
     pub drawn: Drawn,
     /// Goes along with the workspaces, rather than fading.
-    slides: bool,
+    pub slides: bool,
     /// Fingers hold it, and have moved it this far.
     held: Option<i32>,
     from: Rect,

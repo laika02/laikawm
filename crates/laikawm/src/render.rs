@@ -151,7 +151,15 @@ impl State {
         stack.clear();
         stack.extend(self.stack_on(screen).map(|(id, _)| id));
         let slide = self.slide.as_ref().filter(|s| s.output == screen_id);
-        stack.extend(slide.iter().flat_map(|s| &s.guests));
+        // Sticky windows stay where they are, so other workspaces pass below.
+        let mut lowest_sticky = stack.iter().position(|id| {
+            self.model.is_sticky(*id) && self.windows.get(id).is_some_and(|m| m.output == screen_id)
+        });
+        let guests = slide.iter().flat_map(|s| &s.guests).copied();
+        let at = lowest_sticky.unwrap_or(stack.len());
+        let before = stack.len();
+        stack.splice(at..at, guests);
+        lowest_sticky = lowest_sticky.map(|i| i + stack.len() - before);
         let next_focus = slide.and_then(|s| s.focus);
         let focused = self.model.focused();
         let style = &self.settings.current;
@@ -352,7 +360,12 @@ impl State {
 
         let mut popups: Vec<Element> = Vec::new();
         let mut tiles: Vec<Element> = Vec::new();
-        for id in stack.iter().rev() {
+        // How much of `tiles` belongs above what slides away.
+        let mut above = None;
+        for (i, id) in stack.iter().enumerate().rev() {
+            if lowest_sticky.is_none_or(|lowest| i < lowest) {
+                above.get_or_insert(tiles.len());
+            }
             let Some(mapped) = self.windows.get_mut(id) else {
                 continue;
             };
@@ -490,9 +503,11 @@ impl State {
             }
             tiles.extend(cast.map(Element::from));
         }
-        let mut leaving: Vec<Element> = Vec::new();
+        let below_sticky = tiles.split_off(above.unwrap_or(tiles.len()));
+        let (mut fading, mut sliding): (Vec<Element>, Vec<Element>) = Default::default();
         let shown = self.ghosts.iter_mut().filter(|g| g.output == screen.id);
         for (ghost, shaders) in shown.rev().filter_map(|g| Some((g, shaders?))) {
+            let leaving = if ghost.slides { &mut sliding } else { &mut fading };
             let (rect, fade) = ghost.visual(now);
             let width = ghost.border_width;
             let c = content_in(rect, width, ghost.tab_bar);
@@ -552,8 +567,10 @@ impl State {
         // Launchers and menus of bars go above everything windows show.
         all.append(&mut popups);
         all.append(&mut overlay);
-        all.append(&mut leaving);
+        all.append(&mut fading);
         all.append(&mut tiles);
+        all.append(&mut sliding);
+        all.extend(below_sticky);
         all.append(&mut underlay);
         self.render_stack = stack;
         finish(all, offset)

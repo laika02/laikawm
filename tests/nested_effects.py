@@ -290,6 +290,53 @@ def swipes(t):
     step("swipes carry the workspace along, back, and over")
 
 
+def sticky(t):
+    """One stays in front of the workspaces sliding past."""
+    configure(t, SLOW + """gestures {
+        swipe-right fingers=3 { workspace-next; }
+    }""")
+    first, second = (w["id"] for w in t.windows())
+    t.ctl("focus-window", second)
+    t.ctl("move-to-workspace", 2)
+    t.ctl("workspace", 1)
+    t.user.press("alt", "enter")
+    pinned = wait("a third", lambda: next(w["id"] for w in t.windows() if w["id"] not in (first, second)))
+    t.ctl("focus-window", pinned)
+    t.ctl("float")
+    t.ctl("sticky")
+    time.sleep(2)
+    x, y, w, h = rect_of(t.window(pinned))
+
+    def in_front(name):
+        """Its whole left and top border, which nothing else has there."""
+        pixel = t.screenshot(name)
+        spots = [(x, y + h * i // 8) for i in range(1, 8)] + [(x + w * i // 8, y) for i in range(1, 8)]
+        return all(pixel(*spot) in (FOCUSED, UNFOCUSED) for spot in spots)
+
+    assert in_front("sticky at rest")
+    for target in (2, 1):
+        t.ctl("workspace", target)
+        for _ in range(5):
+            assert in_front("sticky sliding"), f"covered on the way to {target}"
+            time.sleep(0.15)
+        time.sleep(1.6)
+    swipe = lambda **params: t.ctl("raw", "nested.swipe", json.dumps({"fingers": 3} | params))
+    for _ in range(9):
+        swipe(dx=35)
+        assert in_front("sticky swiped"), "covered by what the fingers pull in"
+    swipe(end=True)
+    for _ in range(5):
+        assert in_front("sticky let go"), "covered after letting go"
+    time.sleep(1.6)
+    t.ctl("close", pinned)
+    t.ctl("focus-window", second)
+    t.ctl("move-to-workspace", 1)
+    t.ctl("workspace", 1)
+    time.sleep(1.6)
+    t.settled(2)
+    step("a sticky window stays in front while workspaces slide")
+
+
 def history(t):
     """Every frame, and what happened in between."""
     read = lambda *args: [json.loads(line) for line in t.ctl("profile", *args).stdout.splitlines()]
@@ -449,6 +496,7 @@ def scenario(t):
     night(t)
     animations(t)
     swipes(t)
+    sticky(t)
     blur(t)
 
 

@@ -27,6 +27,7 @@
   they were started from.
 - Window contents keep still while a window changes size, rather than being
   stretched.
+- Sticky windows stay above the workspaces that slide past, not below them.
 - Floating windows that insist on a size of their own, such as fixed proportions,
   no longer jump while the mouse resizes them.
 - The pointer is no longer cut off and magnified on scaled displays.
