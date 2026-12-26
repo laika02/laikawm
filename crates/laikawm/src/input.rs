@@ -18,9 +18,12 @@ use smithay::{
             RelativeMotionEvent,
         },
     },
-    reexports::calloop::{
-        RegistrationToken,
-        timer::{TimeoutAction, Timer},
+    reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
@@ -434,7 +437,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else { return };
         let from = pointer.current_location();
         let mut to = self.keep_on_screen(from, from + event.delta());
-        let under = self.surface_under(from).filter(|_| self.drag.is_none());
+        let under = self.pointer_target(from);
         let motion = RelativeMotionEvent {
             delta: event.delta(),
             delta_unaccel: event.delta_unaccel(),
@@ -477,9 +480,25 @@ impl State {
         self.move_pointer(to, event.time());
     }
 
+    /// The surface to tell about the pointer being at a point: none during a
+    /// drag, which spares looking for it.
+    fn pointer_target(
+        &self,
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.drag.is_some() { None } else { self.surface_under(at) }
+    }
+
     /// Starts a lock or confinement the surface under the pointer asked for.
     pub fn activate_constraint(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else { return };
+        // Hardly any surface ever asks. Find out before the costly search.
+        let asks = pointer.current_focus().is_some_and(|surface| {
+            with_pointer_constraint(&surface, &pointer, |c| c.is_some_and(|c| !c.is_active()))
+        });
+        if !asks {
+            return;
+        }
         let at = pointer.current_location();
         let Some((surface, origin)) = self.surface_under(at) else { return };
         if pointer.current_focus().as_ref() != Some(&surface) {
@@ -498,7 +517,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.surface_under(location).filter(|_| self.drag.is_none());
+        let under = self.pointer_target(location);
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(self, under, &MotionEvent { location, serial, time });
         pointer.frame(self);
