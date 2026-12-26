@@ -165,8 +165,10 @@ same timings and per-output/capture counters for `laikactl profile` without
 drawing the panel overlay (avoiding extra rendering and direct-scanout
 interference):
 
-- **fps**: frames in the last second in which something was drawn. Nothing is
-  drawn while nothing changes, so a low number is normal.
+- The large number is how long a frame took to make, CPU and GPU time together,
+  on average over the last second in which something was drawn. After it is the
+  time between two refreshes. The two times partly overlap, so a frame can still
+  be on time when their sum is longer.
 - **CPU**, **GPU**: time per frame, average and longest. **Blur** is the part
   of the GPU time spent on live blur, without the shared blur of the wallpaper.
   Times longer than a refresh are red.
@@ -176,10 +178,15 @@ interference):
 - The graph shows the CPU and GPU time of the last 120 frames. The dashed line
   is the time between two refreshes; frames above it or late are red.
 
-`laikactl profile` also reports p50, p95 and p99 timings and `prepare_ms`,
-the part of the CPU time spent before drawing. The panel changes at most twice
+`laikactl profile` also reports p50, p95 and p99 timings, `prepare_ms`, the
+part of the CPU time spent before drawing, and `fps`, the frames in that second:
+nothing is drawn while nothing changes, so a low number is normal. The panel changes at most twice
 a second and only when something else is drawn too. It costs a little itself,
 and is visible in screenshots. GPU times need `GL_EXT_disjoint_timer_query`.
+
+`laikactl profile history` and `profile follow` print every frame by itself,
+with the programs that caused it, and what happened in between; see
+[IPC.md](IPC.md#profiler).
 
 ## Hooks
 

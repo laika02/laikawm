@@ -94,6 +94,9 @@ impl CompositorHandler for State {
             }
         }
         if !self.is_out_of_sight(&root) {
+            if !is_sync_subsurface(surface) {
+                self.note_update(&root);
+            }
             self.queue_redraw();
         }
     }

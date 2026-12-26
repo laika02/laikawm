@@ -24,6 +24,7 @@ use smithay::{
             },
         },
     },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Physical, Rectangle, Size, Transform},
 };
 
@@ -31,7 +32,8 @@ use wm_config::{Color, Config};
 
 use crate::{
     canvas::{Canvas, mix, width},
-    state::State,
+    history::{Frame, History, ms},
+    state::{State, identity},
 };
 
 /// How many frames the numbers are about.
@@ -136,6 +138,8 @@ impl Probe {
 
 struct Sample {
     frame: u64,
+    /// Its id in the history.
+    entry: u64,
     at: Instant,
     /// Milliseconds. `cpu` includes `prepare`.
     cpu: f64,
@@ -177,6 +181,10 @@ struct Track {
     refresh: f64,
     /// Started, but not on the screen yet.
     flying: Option<Instant>,
+    /// When the next frame was first asked for.
+    asked: Option<Instant>,
+    /// Direct scanout and hardware cursor, for the frame about to end.
+    planes: Option<(bool, bool)>,
     panel: Option<Panel>,
     counters: OutputCounters,
 }
@@ -195,6 +203,9 @@ pub struct Profiler {
     prepared: Option<Instant>,
     show_panel: bool,
     pub capture: CaptureCounters,
+    history: History,
+    updates: Vec<(String, u32)>,
+    animating: bool,
 }
 
 struct Summary {
@@ -224,6 +235,18 @@ impl Track {
         };
         let recent = |s: &&Sample| last.at.duration_since(s.at) < Duration::from_secs(1);
         self.samples.iter().rev().take_while(recent).count()
+    }
+
+    /// Milliseconds of work a frame took, CPU and GPU together, on average
+    /// over the second up to the last one.
+    fn work(&self) -> Option<f64> {
+        let last = self.samples.back()?.at;
+        let recent = |s: &&Sample| last.duration_since(s.at) < Duration::from_secs(1);
+        // What the GPU did is known a little later.
+        let known =
+            self.samples.iter().rev().take_while(recent).filter_map(|s| Some(s.cpu + s.gpu?));
+        let cpu = self.samples.iter().rev().take_while(recent).map(|s| s.cpu);
+        summary(known).or_else(|| summary(cpu)).map(|s| s.average)
     }
 
     fn late(&self) -> usize {
@@ -264,14 +287,48 @@ impl Profiler {
     }
 
     pub fn record_redraw_request(&mut self, output: &str) {
-        self.tracks.entry(output.to_string()).or_default().counters.redraw_requests += 1;
+        let track = self.tracks.entry(output.to_string()).or_default();
+        track.counters.redraw_requests += 1;
+        track.asked.get_or_insert_with(Instant::now);
     }
 
     pub fn record_attempt(&mut self, output: &str) {
         self.tracks.entry(output.to_string()).or_default().counters.attempts += 1;
     }
 
+    /// Something visible of this program has changed.
+    pub fn record_update(&mut self, name: String) {
+        match self.updates.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, count)) => *count += 1,
+            None => self.updates.push((name, 1)),
+        }
+    }
+
+    /// Remembers something that has just been done, and how long it took.
+    pub fn record_event(&mut self, began: Instant, mut value: Value) {
+        value["took_ms"] = json!((ms(began.elapsed()) * 1e3).round() / 1e3);
+        self.history.event(began, value);
+    }
+
+    /// The history after an entry; see [`History::after`].
+    pub fn history(&mut self, renderer: &mut GlesRenderer, since: u64) -> Value {
+        if self.probe.0.borrow().supported {
+            self.collect(renderer);
+        }
+        self.history.after(since)
+    }
+
+    /// Drawing came to nothing: `event` says how.
+    fn abandon(&mut self, output: &str, event: &str) {
+        let track = self.tracks.entry(output.to_string()).or_default();
+        track.asked = None;
+        if let Some(start) = self.start {
+            self.record_event(start, json!({ "event": event, "output": output }));
+        }
+    }
+
     pub fn record_unchanged(&mut self, output: &str) {
+        self.abandon(output, "unchanged");
         self.start = None;
         self.prepared = None;
         self.probe.0.borrow_mut().give_up_open();
@@ -279,6 +336,7 @@ impl Profiler {
     }
 
     pub fn record_failed(&mut self, output: &str) {
+        self.abandon(output, "failed");
         self.start = None;
         self.prepared = None;
         self.probe.0.borrow_mut().give_up_open();
@@ -286,7 +344,9 @@ impl Profiler {
     }
 
     pub fn record_planes(&mut self, output: &str, direct_scanout: bool, hardware_cursor: bool) {
-        let counters = &mut self.tracks.entry(output.to_string()).or_default().counters;
+        let track = self.tracks.entry(output.to_string()).or_default();
+        track.planes = Some((direct_scanout, hardware_cursor));
+        let counters = &mut track.counters;
         if direct_scanout {
             counters.direct_scanout += 1;
         } else {
@@ -301,23 +361,30 @@ impl Profiler {
         self.probe.0.borrow().supported.then(|| self.probe.clone())
     }
 
-    pub fn begin(&mut self, renderer: &mut GlesRenderer) {
+    pub fn begin(&mut self, renderer: &mut GlesRenderer, animating: bool) {
         (self.start, self.prepared) = (Some(Instant::now()), None);
-        let mut gpu = self.probe.0.borrow_mut();
-        if !gpu.supported {
+        self.animating = animating;
+        if !self.probe.0.borrow().supported {
             return;
         }
+        self.collect(renderer);
+        let mut gpu = self.probe.0.borrow_mut();
         gpu.give_up_open();
-        let results = renderer.with_context(|gl| {
-            let results = gpu.collect(gl);
-            let start = gpu.stamp(gl);
+        if let Ok(start) = renderer.with_context(|gl| gpu.stamp(gl)) {
             gpu.open = Some((start, Vec::new()));
-            results
-        });
+        }
+    }
+
+    /// Notes the GPU times that have become known.
+    fn collect(&mut self, renderer: &mut GlesRenderer) {
+        let results = renderer.with_context(|gl| self.probe.0.borrow_mut().collect(gl));
         for (output, frame, whole, blur) in results.unwrap_or_default() {
             let track = self.tracks.get_mut(&output);
             if let Some(s) = track.and_then(|t| t.samples.iter_mut().find(|s| s.frame == frame)) {
                 (s.gpu, s.blur) = (Some(whole), blur);
+                if let Some(entry) = self.history.frame_mut(s.entry) {
+                    (entry.gpu, entry.awaits_gpu) = (Some((whole, blur)), false);
+                }
             }
         }
     }
@@ -340,14 +407,36 @@ impl Profiler {
         track.flying = Some(start);
         let frame = track.count;
         let since = |end: Instant| (end - start).as_secs_f64() * 1e3;
+        let (cpu, prepare) = (since(Instant::now()), self.prepared.take().map_or(0.0, since));
+        // Asked for again already, if by something in the frame itself.
+        let asked = track.asked.take_if(|asked| *asked <= start);
+        let planes = track.planes.take();
+        let entry = self.history.frame(
+            start,
+            Frame {
+                output: output.to_string(),
+                cpu,
+                prepare,
+                awaits_gpu: self.probe.0.borrow().open.is_some(),
+                refresh: track.refresh,
+                waited: asked.map(|asked| ms(start - asked)),
+                // Only the native backend knows of planes, and tells later.
+                awaits_screen: planes.is_some(),
+                planes,
+                animating: self.animating,
+                updates: std::mem::take(&mut self.updates),
+                ..Frame::default()
+            },
+        );
         if track.samples.len() == KEPT {
             track.samples.pop_front();
         }
         track.samples.push_back(Sample {
             frame,
+            entry,
             at: start,
-            cpu: since(Instant::now()),
-            prepare: self.prepared.take().map_or(0.0, since),
+            cpu,
+            prepare,
             gpu: None,
             blur: 0.0,
             late: false,
@@ -375,12 +464,16 @@ impl Profiler {
         let Some(start) = track.flying.take() else {
             return;
         };
-        let late = start.elapsed().as_secs_f64() * 1e3 > LATE * track.refresh;
+        let took = ms(start.elapsed());
+        let late = took > LATE * track.refresh;
         if late {
             track.counters.late_total += 1;
         }
         if let Some(sample) = track.samples.back_mut() {
             sample.late = late;
+            if let Some(entry) = self.history.frame_mut(sample.entry) {
+                (entry.shown, entry.awaits_screen) = (Some((took, late)), false);
+            }
         }
     }
 
@@ -554,9 +647,12 @@ impl Track {
 
         let (left, right) = (PAD as f32, (WIDTH - PAD) as f32);
         let average = right - 62.0;
-        let fps = self.fps().to_string();
-        canvas.write(left, 33, &fps, 24.0, text);
-        canvas.write(left + width(&fps, 24.0) + 5.0, 33, "fps", SMALL, faint);
+        let work = self.work();
+        let time = work.map_or("-".into(), |ms| format!("{ms:.1}"));
+        let color = if work.is_some_and(|ms| ms > self.refresh) { late } else { text };
+        canvas.write(left, 33, &time, 24.0, color);
+        let of = format!("of {:.1} ms", self.refresh);
+        canvas.write(left + width(&time, 24.0) + 6.0, 33, &of, SMALL, faint);
         let name: String = output.chars().take(12).collect();
         canvas.write_before(right, 21, &name, SMALL, faint);
         canvas.write_before(average, 39, "avg", 9.0, faint);
@@ -612,6 +708,39 @@ impl Track {
 }
 
 impl State {
+    /// For [`Self::note`]; nothing while the profiler is off.
+    pub fn stopwatch(&self) -> Option<Instant> {
+        self.profiler.is_some().then(Instant::now)
+    }
+
+    /// Tells the profiler what was done since `began`.
+    pub fn note(&mut self, began: Option<Instant>, what: impl FnOnce() -> Value) {
+        if let (Some(profiler), Some(began)) = (&mut self.profiler, began) {
+            profiler.record_event(began, what());
+        }
+    }
+
+    /// The same, unless it was over in no time.
+    pub fn note_if_long(&mut self, began: Option<Instant>, event: &str) {
+        let long = began.filter(|b| b.elapsed() > Duration::from_micros(500));
+        self.note(long, || json!({ "event": event }));
+    }
+
+    /// Tells the profiler whose window, or bar and the like, has changed.
+    pub fn note_update(&mut self, root: &WlSurface) {
+        if self.profiler.is_none() {
+            return;
+        }
+        let window = self.window_id(root).and_then(|id| self.windows.get(&id));
+        let name = match window {
+            Some(mapped) => mapped.window.toplevel().and_then(|t| identity(t).0),
+            None => self.layer_for(root).map(|(layer, _)| layer.namespace().to_string()),
+        };
+        if let Some(profiler) = &mut self.profiler {
+            profiler.record_update(name.unwrap_or_else(|| "other".into()));
+        }
+    }
+
     /// Starts or stops it, as configured.
     pub fn apply_profiler(&mut self) {
         let on = self.settings.current.profiler;
@@ -667,6 +796,7 @@ mod tests {
             let gpu = Some(3.0);
             track.samples.push_back(Sample {
                 frame: i,
+                entry: 0,
                 at,
                 cpu,
                 prepare: 1.0,
@@ -676,6 +806,11 @@ mod tests {
             });
         }
         assert_eq!((track.fps(), track.late()), (100, 5));
+        // Of the last 100 frames, two took 900 ms and the others 2, plus 3.
+        assert!((track.work().unwrap() - 22.96).abs() < 1e-9);
+        track.samples.back_mut().unwrap().gpu = None;
+        assert!((track.work().unwrap() - 2291.0 / 99.0).abs() < 1e-9);
+        assert!(Track::default().work().is_none());
         let colors = Colors {
             back: [0.0, 0.0, 0.0, 1.0],
             edge: [0.2, 0.2, 0.2, 1.0],

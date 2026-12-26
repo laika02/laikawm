@@ -14,6 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use nix::sys::signal::SigSet;
+use serde_json::json;
 use smithay::{
     backend::{
         egl::EGLDevice,
@@ -550,7 +551,9 @@ impl State {
         // While frames are in flight waiting for VBlank, pre-upload newly
         // committed full-frame SHM wallpapers into idle ring slots so they
         // stay off the post-VBlank critical path.
+        let began = self.stopwatch();
         self.preupload_wallpapers();
+        self.note_if_long(began, "wallpaper-uploaded");
     }
 
     // --- model <-> surfaces ------------------------------------------------
@@ -565,12 +568,14 @@ impl State {
         &mut self,
         commands: &[Command],
     ) -> Result<Outcome, (usize, CommandError)> {
+        let began = self.stopwatch();
         let outcome = self.model.apply_all(commands)?;
         if outcome == Outcome::Changed {
             self.resizing = commands
                 .iter()
                 .all(|c| matches!(c, Command::Resize { .. } | Command::MoveEdge { .. }));
             self.sync();
+            self.note(began, || json!({ "event": "commands", "commands": commands }));
         }
         Ok(outcome)
     }
@@ -734,6 +739,7 @@ impl State {
     }
 
     fn map(&mut self, UnmappedWindow { window, zoom }: UnmappedWindow) {
+        let began = self.stopwatch();
         window.on_commit();
         let rules = window.toplevel().map(|t| self.rules_for(t)).unwrap_or_default();
         let zoom = zoom.or(zoom_of(&rules));
@@ -764,6 +770,7 @@ impl State {
         }
         tracing::info!(id = id.0, "window mapped");
         let (app_id, title) = window.toplevel().map(identity).unwrap_or_default();
+        let opened = json!({ "event": "window-opened", "window_id": id, "app_id": app_id });
         let listed = self
             .foreign_toplevel_state
             .new_toplevel::<State>(title.unwrap_or_default(), app_id.unwrap_or_default());
@@ -793,6 +800,7 @@ impl State {
         };
         self.windows.insert(id, mapped);
         self.sync();
+        self.note(began, || opened);
     }
 
     /// Looks up the rules again after they may have changed. Only what can
@@ -877,7 +885,9 @@ impl State {
     }
 
     fn unmap(&mut self, id: WindowId) -> Option<MappedWindow> {
+        let began = self.stopwatch();
         let mapped = self.windows.remove(&id)?;
+        let app_id = mapped.window.toplevel().and_then(|t| identity(t).0);
         self.fade_out(id, &mapped);
         self.model.remove_window(id);
         self.urgent.remove(&id);
@@ -887,6 +897,7 @@ impl State {
         }
         tracing::info!(id = id.0, "window unmapped");
         self.sync();
+        self.note(began, || json!({ "event": "window-closed", "window_id": id, "app_id": app_id }));
         Some(mapped)
     }
 

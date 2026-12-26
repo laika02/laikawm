@@ -627,7 +627,9 @@ impl State {
                 self.retry_later();
             }
         }
+        let began = self.stopwatch();
         self.serve_captures();
+        self.note_if_long(began, "screen-captured");
         self.popups.cleanup();
         if self.is_animating() {
             // Drawn once the frame just queued is on the screen.
@@ -647,9 +649,10 @@ impl State {
     }
 
     fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
+        let animating = self.is_animating();
         if let Some(profiler) = &mut self.profiler {
             profiler.record_attempt(&self.screens[index].output.name());
-            profiler.begin(self.backend.renderer());
+            profiler.begin(self.backend.renderer(), animating);
         }
         let elements = self.output_elements(index, (0, 0).into(), true);
         if let Some(profiler) = &mut self.profiler {

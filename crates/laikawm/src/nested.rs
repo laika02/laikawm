@@ -188,12 +188,13 @@ impl State {
         }
         self.settle_animations();
         let ids: Vec<_> = self.screens.iter().map(|s| s.id).collect();
+        let animating = self.is_animating();
         let primary_name = self.screens.first().map(|s| s.output.name());
         if let Some(profiler) = &mut self.profiler {
             if let Some(name) = &primary_name {
                 profiler.record_attempt(name);
             }
-            profiler.begin(self.backend.renderer());
+            profiler.begin(self.backend.renderer(), animating);
         }
         let result = self.render_nested();
         // The host does not say how often it refreshes, nor when.

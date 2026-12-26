@@ -10,6 +10,7 @@ mod cursor;
 mod drag;
 mod effects;
 mod handlers;
+mod history;
 mod hooks;
 mod input;
 mod ipc;

@@ -9,6 +9,7 @@ use std::{
 };
 
 use rustix::fs::inotify;
+use serde_json::json;
 use smithay::{
     input::keyboard::XkbConfig,
     reexports::calloop::{
@@ -101,6 +102,7 @@ impl State {
     /// Reads the file again. Everything changes together or, if anything is
     /// wrong, nothing does.
     pub fn reload_config(&mut self) -> Result<(), String> {
+        let began = self.stopwatch();
         let result = load(self.settings.path.as_deref()).and_then(|config| {
             let new = &config.keyboard;
             if let Some(keyboard) = self.seat.get_keyboard()
@@ -114,7 +116,10 @@ impl State {
             Ok(config)
         });
         match &result {
-            Ok(_) => tracing::info!("configuration loaded"),
+            Ok(_) => {
+                tracing::info!("configuration loaded");
+                self.note(began, || json!({ "event": "config-loaded" }));
+            }
             Err(e) => tracing::warn!("configuration not applied: {e}"),
         }
         self.settings.error = result.as_ref().err().cloned();

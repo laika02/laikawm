@@ -290,6 +290,42 @@ def swipes(t):
     step("swipes carry the workspace along, back, and over")
 
 
+def history(t):
+    """Every frame, and what happened in between."""
+    read = lambda *args: [json.loads(line) for line in t.ctl("profile", *args).stdout.splitlines()]
+    # More than one page.
+    for i in range(150):
+        t.ctl("resize", "left" if i % 2 else "right", 20)
+    entries = read("history")
+    assert len(entries) > 200 and [e["id"] for e in entries] == list(range(1, len(entries) + 1))
+    done = [e for e in entries if e["event"] == "commands"]
+    assert done[-1]["commands"][0]["method"] == "layout.resize" and done[-1]["took_ms"] > 0, done[-1]
+    frames = [e for e in entries if e["event"] == "frame"]
+    assert all(f["cpu_ms"] >= f["prepare_ms"] > 0 for f in frames)
+    assert any("Alacritty" in f["updates"] for f in frames), frames[-1]
+    assert any(f["waited_ms"] for f in frames)
+    assert not frames[-1]["animating"], "resizing with keys does not"
+    # A nested session never learns when a frame is on the screen.
+    assert all(f["late"] is None and f["shown_ms"] is None for f in frames)
+    assert all(0 <= time.monotonic() * 1e3 - e["at_ms"] < 60000 for e in entries)
+
+    # Animations are off in the harness unless asked for.
+    configure(t, "profiler on\nanimations { enabled #true; }\n")
+    follow = t.start("follow", [t.bins / "laikactl", "--socket", t.sock, "profile", "follow", "2"], pipes=True, **t.inner_env)
+    time.sleep(0.5)
+    t.user.press("alt", "enter")
+    opened = lambda: next(w for w in t.windows() if w["focused"])
+    before = t.focused()
+    wait("another window", lambda: t.focused() != before)
+    t.ctl("close", opened()["id"])
+    followed = [json.loads(line) for line in follow.communicate(timeout=10)[0].splitlines()]
+    assert followed[0]["id"] > entries[-1]["id"], "only what is new"
+    assert any(e["event"] == "frame" and e["animating"] for e in followed), "opening does"
+    seen = [e["app_id"] for e in followed if e["event"] in ("window-opened", "window-closed")]
+    assert seen == ["Alacritty"] * 2, seen
+    step("the profiler tells of each frame, what caused it, and what else happened")
+
+
 def profile(t, config):
     """While something blurred is shown."""
     # On a white stripe, inside the panel.
@@ -307,6 +343,7 @@ def profile(t, config):
         assert 0 < report["blur_gpu_ms"]["max"] <= report["gpu_ms"]["max"], report
         # The pauses between these frames are longer: they must not count.
         assert report["gpu_ms"]["average"] < 25, report
+    history(t)
     assert t.screenshot("profiler")(*corner) != before, "no panel"
     stat = lambda: sum(map(int, open(f"/proc/{t.wm.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
     ticks = stat()

@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -46,6 +46,9 @@ Usage: laikactl [--socket PATH] COMMAND
   outputs on|off               switch all displays on or off
   night-light on|off|auto|toggle   'auto' follows the configured schedule
   profile                      frame times, if the configuration says 'profiler on'
+  profile history              every frame kept and what happened in between,
+                               one per line, oldest first
+  profile follow [SECONDS]     the same from now on
   batch 'COMMAND' 'COMMAND'... change windows and layout in one step: either
                                all succeed, or nothing happens
   quit                         stop the compositor
@@ -173,6 +176,51 @@ fn subscribe(socket: &str) -> Result<()> {
     bail!("laikawm closed the connection")
 }
 
+/// Prints entries of the profiler's history as they come: those there are
+/// after `since`, and with `follow` the later ones too.
+fn history(socket: &str, mut since: u64, follow: Option<Duration>) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let is_last = follow.is_none_or(|time| start.elapsed() >= time);
+        let page = call(socket, "profiler.history", json!({ "since": since }))?;
+        if let Some(lost @ 1..) = page["lost"].as_u64() {
+            eprintln!("laikactl: {lost} earlier entries are no longer kept");
+        }
+        for entry in page["entries"].as_array().into_iter().flatten() {
+            if writeln!(std::io::stdout(), "{entry}").is_err() {
+                return Ok(());
+            }
+        }
+        since = page["next"].as_u64().context("malformed reply from laikawm")?;
+        if page["more"] == true {
+            continue;
+        }
+        if is_last {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// `profile history` and `profile follow`.
+fn profile(socket: &str, args: &[&str]) -> Option<Result<()>> {
+    let time = match args {
+        ["profile", "history"] => return Some(history(socket, 0, None)),
+        ["profile", "follow"] => Duration::MAX,
+        ["profile", "follow", seconds] => match seconds.parse().map(Duration::from_secs) {
+            Ok(time) => time,
+            Err(_) => return None,
+        },
+        _ => return None,
+    };
+    // Beyond the newest entry, the answer is which one that is.
+    let newest = call(socket, "profiler.history", json!({ "since": u64::MAX }));
+    Some(newest.and_then(|page| {
+        let newest = page["next"].as_u64().context("malformed reply from laikawm")?;
+        history(socket, newest, Some(time))
+    }))
+}
+
 /// Commands that need no compositor.
 fn local(args: &[&str]) -> Option<Result<()>> {
     let path = match args {
@@ -219,6 +267,9 @@ fn main() -> ExitCode {
     }
     if let (Some(socket), ["subscribe"]) = (&socket, &args[..]) {
         return finish(subscribe(socket));
+    }
+    if let Some(result) = socket.as_ref().and_then(|socket| profile(socket, &args)) {
+        return finish(result);
     }
     let (method, params, field) = match request(&args) {
         Ok(request) => request,

@@ -122,6 +122,14 @@ struct CloseParams {
     window_id: Option<WindowId>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryParams {
+    /// The last entry known already.
+    #[serde(default)]
+    since: u64,
+}
+
 /// What subscribers have been told so far.
 #[derive(Default)]
 pub struct Published {
@@ -342,6 +350,13 @@ impl State {
             "profiler.get" => {
                 let off = || RpcError::failed("it is off: put 'profiler on' in the configuration");
                 self.profiler.as_ref().map(|p| p.report()).ok_or_else(off)
+            }
+            "profiler.history" => {
+                let params: HistoryParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let off = || RpcError::failed("it is off: put 'profiler on' in the configuration");
+                let profiler = self.profiler.as_mut().ok_or_else(off)?;
+                Ok(profiler.history(self.backend.renderer(), params.since))
             }
             "layout.batch" => self.apply_batch(params),
             "state.get" => Ok(self.snapshot()),

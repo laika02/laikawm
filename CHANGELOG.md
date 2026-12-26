@@ -30,7 +30,8 @@
 - Resizing with keys follows them closely, and two held at once resize
   diagonally.
 - `profiler on` shows frame times on screen, in the colors of the theme;
-  `laikactl profile` prints them.
+  `laikactl profile` prints them, and `laikactl profile history` or `follow`
+  each frame by itself, with what caused it and what happened in between.
 - `follow=#true` on a swipe up or down reports its progress to subscribers, as
   `swipe` events, so that a menu can follow the fingers.
 - Workspace swipes track the fingers, also when the last switch is not over. Live blur
