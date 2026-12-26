@@ -42,3 +42,8 @@ rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# Slower to build, but faster to run and smaller. Panics still unwind.
+[profile.release]
+lto = "fat"
+codegen-units = 1
