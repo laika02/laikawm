@@ -50,6 +50,7 @@ Usage: laikactl [--socket PATH] COMMAND
   profile                      frame times, if the configuration says 'profiler on'
   profile history              every frame kept and what happened in between,
                                one per line, oldest first
+  profile late                 how many of those frames were late, and why
   profile follow [SECONDS]     the same from now on
   batch 'COMMAND' 'COMMAND'... change windows and layout in one step: either
                                all succeed, or nothing happens
@@ -182,7 +183,13 @@ fn subscribe(socket: &str) -> Result<()> {
 
 /// Prints entries of the profiler's history as they come: those there are
 /// after `since`, and with `follow` the later ones too.
-fn history(socket: &str, mut since: u64, follow: Option<Duration>) -> Result<()> {
+/// Goes on for as long as `each` wants more.
+fn history(
+    socket: &str,
+    mut since: u64,
+    follow: Option<Duration>,
+    mut each: impl FnMut(&Value) -> bool,
+) -> Result<()> {
     let start = Instant::now();
     loop {
         let is_last = follow.is_none_or(|time| start.elapsed() >= time);
@@ -191,7 +198,7 @@ fn history(socket: &str, mut since: u64, follow: Option<Duration>) -> Result<()>
             eprintln!("laikactl: {lost} earlier entries are no longer kept");
         }
         for entry in page["entries"].as_array().into_iter().flatten() {
-            if writeln!(std::io::stdout(), "{entry}").is_err() {
+            if !each(entry) {
                 return Ok(());
             }
         }
@@ -206,10 +213,104 @@ fn history(socket: &str, mut since: u64, follow: Option<Duration>) -> Result<()>
     }
 }
 
-/// `profile history` and `profile follow`.
+fn print_line(entry: &Value) -> bool {
+    writeln!(std::io::stdout(), "{entry}").is_ok()
+}
+
+/// The median of what the frames say about each of these.
+fn medians(frames: &[&Value]) -> Value {
+    let keys = [
+        "cpu_ms",
+        "gpu_ms",
+        "gpu_mhz",
+        "since_vblank_ms",
+        "deadline_ms",
+        "gpu_began_ms",
+        "gpu_done_ms",
+        "waited_ms",
+        "shown_ms",
+    ];
+    let median = |key: &str| {
+        let mut all: Vec<f64> = frames.iter().filter_map(|f| f[key].as_f64()).collect();
+        all.sort_by(f64::total_cmp);
+        all.get(all.len() / 2).copied()
+    };
+    keys.iter()
+        .map(|key| (key.to_string(), json!(median(key))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Late frames against the others, for each output.
+fn sum_up(entries: &[Value]) -> Value {
+    let mut outputs = std::collections::BTreeMap::<&str, Vec<(&Value, &str)>>::new();
+    let (mut power, mut source) = (&Value::Null, "unknown");
+    for entry in entries {
+        if entry["event"] == "power" {
+            power = entry;
+            source = match entry["battery"].as_bool() {
+                Some(true) => "battery",
+                Some(false) => "mains",
+                None => "unknown",
+            };
+        } else if entry["event"] == "frame" && !entry["late"].is_null() {
+            outputs
+                .entry(entry["output"].as_str().unwrap_or(""))
+                .or_default()
+                .push((entry, source));
+        }
+    }
+    let sums = outputs.into_iter().map(|(name, frames)| {
+        let is_late = |f: &Value| f["late"] == true;
+        let (mut causes, mut updates, mut by_power) = (json!({}), json!({}), json!({}));
+        let count = |all: &mut Value, name: &str, late: bool| {
+            let one = &mut all[name];
+            one["frames"] = json!(one["frames"].as_u64().unwrap_or(0) + 1);
+            one["late"] = json!(one["late"].as_u64().unwrap_or(0) + u64::from(late));
+        };
+        for (frame, source) in &frames {
+            count(&mut by_power, source, is_late(frame));
+            for program in frame["updates"].as_object().into_iter().flat_map(|u| u.keys()) {
+                count(&mut updates, program, is_late(frame));
+            }
+            if let Some(cause) = frame["cause"].as_str() {
+                causes[cause] = json!(causes[cause].as_u64().unwrap_or(0) + 1);
+            }
+        }
+        let (late, on_time): (Vec<&Value>, Vec<&Value>) =
+            frames.iter().map(|(f, _)| *f).partition(|f| is_late(f));
+        let sum = json!({
+            "frames": frames.len(),
+            "late": late.len(),
+            "causes": causes,
+            "updates": updates,
+            "power": by_power,
+            "median_late": medians(&late),
+            "median_on_time": medians(&on_time),
+        });
+        (name.to_string(), sum)
+    });
+    let sums: serde_json::Map<_, _> = sums.collect();
+    let at = |entry: Option<&Value>| entry.and_then(|e| e["at_ms"].as_f64()).unwrap_or(0.0);
+    let seconds = ((at(entries.last()) - at(entries.first())) / 1e3).round();
+    json!({ "seconds": seconds, "power_now": power, "outputs": sums })
+}
+
+/// `profile history`, `profile late` and `profile follow`.
 fn profile(socket: &str, args: &[&str]) -> Option<Result<()>> {
     let time = match args {
-        ["profile", "history"] => return Some(history(socket, 0, None)),
+        ["profile", "history"] => return Some(history(socket, 0, None, print_line)),
+        ["profile", "late"] => {
+            let mut all = Vec::new();
+            let result = history(socket, 0, None, |entry| {
+                all.push(entry.clone());
+                true
+            });
+            return Some(result.and_then(|()| {
+                println!("{}", serde_json::to_string_pretty(&sum_up(&all))?);
+                Ok(())
+            }));
+        }
         ["profile", "follow"] => Duration::MAX,
         ["profile", "follow", seconds] => match seconds.parse().map(Duration::from_secs) {
             Ok(time) => time,
@@ -221,7 +322,7 @@ fn profile(socket: &str, args: &[&str]) -> Option<Result<()>> {
     let newest = call(socket, "profiler.history", json!({ "since": u64::MAX }));
     Some(newest.and_then(|page| {
         let newest = page["next"].as_u64().context("malformed reply from laikawm")?;
-        history(socket, newest, Some(time))
+        history(socket, newest, Some(time), print_line)
     }))
 }
 
@@ -291,4 +392,37 @@ fn main() -> ExitCode {
         // A closed pipe (`laikactl get | head`) is not worth a panic.
         let _ = writeln!(std::io::stdout(), "{shown:#}");
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_frames_are_summed_up() {
+        let frame = |at: u32, late: Value, cause: Value, gpu: f64, program: &str| {
+            json!({ "event": "frame", "at_ms": at, "output": "A", "late": late, "cause": cause,
+                    "gpu_ms": gpu, "updates": { program: 2 } })
+        };
+        let sum = sum_up(&[
+            frame(0, json!(false), Value::Null, 2.0, "one"),
+            json!({ "event": "power", "at_ms": 10, "battery": true }),
+            frame(1000, json!(true), json!("gpu-clock"), 9.0, "one"),
+            frame(2000, json!(true), json!("gpu-clock"), 8.0, "two"),
+            frame(3000, Value::Null, Value::Null, 1.0, "nested"),
+        ]);
+        assert_eq!((&sum["seconds"], &sum["power_now"]["battery"]), (&json!(3.0), &json!(true)));
+        let a = &sum["outputs"]["A"];
+        assert_eq!((&a["frames"], &a["late"]), (&json!(3), &json!(2)));
+        assert_eq!(a["causes"], json!({ "gpu-clock": 2 }));
+        assert_eq!(a["updates"]["one"], json!({ "frames": 2, "late": 1 }));
+        assert_eq!(a["power"]["battery"], json!({ "frames": 2, "late": 2 }));
+        assert_eq!(a["power"]["unknown"], json!({ "frames": 1, "late": 0 }));
+        assert_eq!(
+            (&a["median_late"]["gpu_ms"], &a["median_on_time"]["gpu_ms"]),
+            (&json!(9.0), &json!(2.0))
+        );
+        assert_eq!(a["median_late"]["gpu_mhz"], Value::Null);
+        assert_eq!(sum_up(&[])["outputs"], json!({}));
+    }
 }

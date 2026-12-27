@@ -32,7 +32,8 @@ use wm_config::{Color, Config, Switch};
 
 use crate::{
     canvas::{Canvas, mix, width},
-    history::{Frame, History, ms},
+    hardware::{Told, Watch},
+    history::{self, Frame, History, ms},
     state::{State, identity},
 };
 
@@ -44,12 +45,20 @@ const REFRESH: Duration = Duration::from_millis(500);
 /// missed one. A frame begun just before a refresh rightly takes the next.
 const LATE: f64 = 1.5;
 
+/// How often to compare the GPU's clock with ours.
+const CLOCKS: Duration = Duration::from_secs(1);
+/// So long after a frame, it is still known when the display refreshes.
+const STEADY: Duration = Duration::from_secs(5);
+/// How often late frames go to the log, at most.
+const LOG: Duration = Duration::from_secs(60);
+
 /// Pairs of GPU timestamps, before and after something.
 type Span = (GLuint, GLuint);
 
 struct Waiting {
     output: String,
     frame: u64,
+    start: Instant,
     whole: Span,
     blur: Vec<Span>,
 }
@@ -61,6 +70,8 @@ struct Gpu {
     /// The frame being drawn: its start, and the blurs in it so far.
     open: Option<(GLuint, Vec<Span>)>,
     waiting: VecDeque<Waiting>,
+    /// What the GPU's clock said, in nanoseconds, and when that was.
+    clock: Option<(Instant, i64)>,
 }
 
 impl Gpu {
@@ -76,6 +87,18 @@ impl Gpu {
         query
     }
 
+    /// Compares the GPU's clock with ours. They drift apart slowly.
+    fn compare_clocks(&mut self, gl: &Gles2) {
+        if self.clock.is_some_and(|(at, _)| at.elapsed() < CLOCKS) || !gl.GetInteger64v.is_loaded()
+        {
+            return;
+        }
+        let (at, mut time) = (Instant::now(), 0);
+        // SAFETY: room for the one integer asked for.
+        unsafe { gl.GetInteger64v(ffi::TIMESTAMP_EXT, &mut time) };
+        self.clock = (time > 0).then_some((at, time));
+    }
+
     fn give_up_open(&mut self) {
         if let Some((start, blur)) = self.open.take() {
             self.unused.push(start);
@@ -83,9 +106,8 @@ impl Gpu {
         }
     }
 
-    /// Results that have arrived: output, frame, and milliseconds in all and
-    /// for blur. Never waits.
-    fn collect(&mut self, gl: &Gles2) -> Vec<(String, u64, f64, f64)> {
+    /// Results that have arrived, with output and frame. Never waits.
+    fn collect(&mut self, gl: &Gles2) -> Vec<(String, u64, history::Gpu)> {
         let mut out = Vec::new();
         while let Some(next) = self.waiting.front() {
             let mut ready = 0;
@@ -107,7 +129,18 @@ impl Gpu {
             };
             let length = |(a, b): Span| (read(b) - read(a)).max(0) as f64 / 1e6;
             let blur = done.blur.iter().map(|span| length(*span)).sum();
-            out.push((done.output, done.frame, length(done.whole), blur));
+            // Milliseconds from the start of the frame until the GPU's clock said so.
+            let since = |(at, base): (Instant, i64), time: i64| {
+                let start = done.start.checked_duration_since(at).map(ms);
+                let start = start.unwrap_or_else(|| -ms(at - done.start));
+                (time - base) as f64 / 1e6 - start
+            };
+            let span =
+                self.clock.map(|c| (since(c, read(done.whole.0)), since(c, read(done.whole.1))));
+            // Its clock starts again now and then.
+            let span = span.filter(|(a, b)| *a > -1.0 && a <= b && *b < 10_000.0);
+            let times = history::Gpu { whole: length(done.whole), blur, span };
+            out.push((done.output, done.frame, times));
             self.unused.extend([done.whole.0, done.whole.1]);
             self.unused.extend(done.blur.into_iter().flat_map(|(a, b)| [a, b]));
         }
@@ -187,6 +220,8 @@ struct Track {
     planes: Option<(bool, bool)>,
     /// Milliseconds it waited for the GPU.
     fence: Option<f64>,
+    /// When the display last showed a new frame.
+    vblank: Option<Instant>,
     panel: Option<Panel>,
     counters: OutputCounters,
 }
@@ -208,6 +243,10 @@ pub struct Profiler {
     history: History,
     updates: Vec<(String, u32)>,
     animating: bool,
+    watch: Option<Watch>,
+    on_battery: Option<bool>,
+    /// Up to which entry late frames are in the log, and since when.
+    logged: Option<(u64, Instant)>,
 }
 
 struct Summary {
@@ -279,8 +318,9 @@ impl Profiler {
                     .to_string_lossy()
                     .contains("GL_EXT_disjoint_timer_query")
         });
-        let out = Self { show_panel, ..Self::default() };
+        let mut out = Self { show_panel, ..Self::default() };
         out.probe.0.borrow_mut().supported = supported.unwrap_or(false);
+        out.watch = Watch::new(renderer);
         out
     }
 
@@ -317,6 +357,7 @@ impl Profiler {
         if self.probe.0.borrow().supported {
             self.collect(renderer);
         }
+        self.hear();
         self.history.after(since)
     }
 
@@ -375,6 +416,8 @@ impl Profiler {
     pub fn begin(&mut self, renderer: &mut GlesRenderer, animating: bool) {
         (self.start, self.prepared) = (Some(Instant::now()), None);
         self.animating = animating;
+        self.hear();
+        self.log_late();
         if !self.probe.0.borrow().supported {
             return;
         }
@@ -386,15 +429,64 @@ impl Profiler {
         }
     }
 
+    /// Notes what is new about the hardware.
+    fn hear(&mut self) {
+        let Some(watch) = &self.watch else { return };
+        for told in watch.told() {
+            match told {
+                Told::Clock(entry, mhz) => {
+                    if let Some(frame) = self.history.frame_mut(entry) {
+                        frame.clock = Some((mhz, watch.fastest.unwrap_or(mhz)));
+                    }
+                }
+                Told::Power(value) => {
+                    self.on_battery = value["battery"].as_bool();
+                    self.history.event(Instant::now(), value);
+                }
+            }
+        }
+    }
+
+    /// Once a minute, if there were late frames: the history is short.
+    fn log_late(&mut self) {
+        let (since, began) = *self.logged.get_or_insert_with(|| (0, Instant::now()));
+        if began.elapsed() < LOG {
+            return;
+        }
+        let (end, all) = self.history.tally(since);
+        self.logged = Some((end, Instant::now()));
+        let list = |mut all: Vec<(&str, u32)>| {
+            all.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            let all: Vec<_> = all.iter().take(5).map(|(n, c)| format!("{n} {c}")).collect();
+            all.join(", ")
+        };
+        for (output, tally) in all.iter().filter(|(_, t)| t.late > 0) {
+            let causes = list(tally.causes.iter().map(|(n, c)| (*n, *c)).collect());
+            let updates = list(tally.updates.iter().map(|(n, c)| (n.as_str(), *c)).collect());
+            tracing::info!(
+                "late frames on {output}: {} of {} in {} s. Causes: {causes}. Changed in them: \
+                 {updates}. On battery: {}",
+                tally.late,
+                tally.frames,
+                began.elapsed().as_secs(),
+                self.on_battery.map_or("unknown", |b| if b { "yes" } else { "no" }),
+            );
+        }
+    }
+
     /// Notes the GPU times that have become known.
     fn collect(&mut self, renderer: &mut GlesRenderer) {
-        let results = renderer.with_context(|gl| self.probe.0.borrow_mut().collect(gl));
-        for (output, frame, whole, blur) in results.unwrap_or_default() {
+        let results = renderer.with_context(|gl| {
+            let mut gpu = self.probe.0.borrow_mut();
+            gpu.compare_clocks(gl);
+            gpu.collect(gl)
+        });
+        for (output, frame, times) in results.unwrap_or_default() {
             let track = self.tracks.get_mut(&output);
             if let Some(s) = track.and_then(|t| t.samples.iter_mut().find(|s| s.frame == frame)) {
-                (s.gpu, s.blur) = (Some(whole), blur);
+                (s.gpu, s.blur) = (Some(times.whole), times.blur);
                 if let Some(entry) = self.history.frame_mut(s.entry) {
-                    (entry.gpu, entry.awaits_gpu) = (Some((whole, blur)), false);
+                    (entry.gpu, entry.awaits_gpu) = (Some(times), false);
                 }
             }
         }
@@ -422,6 +514,9 @@ impl Profiler {
         // Asked for again already, if by something in the frame itself.
         let asked = track.asked.take_if(|asked| *asked <= start);
         let planes = track.planes.take();
+        // Refreshes go on in between, whether they show something new or not.
+        let vblank = track.vblank.map(|at| start.saturating_duration_since(at));
+        let phase = vblank.filter(|t| *t < STEADY && track.refresh > 0.0);
         let entry = self.history.frame(
             start,
             Frame {
@@ -430,6 +525,7 @@ impl Profiler {
                 prepare,
                 awaits_gpu: self.probe.0.borrow().open.is_some(),
                 refresh: track.refresh,
+                phase: phase.map(|t| ms(t) % track.refresh),
                 waited: asked.map(|asked| ms(start - asked)),
                 // Only the native backend knows of planes, and tells later.
                 awaits_screen: planes.is_some(),
@@ -462,9 +558,12 @@ impl Profiler {
                 unsafe { gl.Flush() };
                 last
             });
+            if let Some(watch) = &self.watch {
+                watch.frame(entry);
+            }
             if let Ok(last) = last {
                 let output = output.to_string();
-                gpu.waiting.push_back(Waiting { output, frame, whole: (first, last), blur });
+                gpu.waiting.push_back(Waiting { output, frame, start, whole: (first, last), blur });
             }
         }
     }
@@ -481,6 +580,7 @@ impl Profiler {
         // Hearing of it late does not make the frame late.
         let took = ms(start.elapsed().saturating_sub(told.unwrap_or_default()));
         let late = took > LATE * track.refresh;
+        track.vblank = Some(start + Duration::from_secs_f64(took / 1e3));
         if late {
             track.counters.late_total += 1;
         }

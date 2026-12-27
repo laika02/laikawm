@@ -18,6 +18,8 @@ Written, but nobody has seen it work, or only in simulation:
 - night light on a display's gamma tables, swallowing on hardware
 - the screen shader on several displays, its power use, and whether one that is too
   slow is switched off
+- whether the causes that `profile late` names are right; the clock and limits of the
+  GPU are read for Intel only
 - the HDR trial (`hdr.try`, over IPC only): wide colors, smooth gradients, the
   backlight meanwhile, and what a crash leaves behind. Programs cannot send HDR
 

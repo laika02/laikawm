@@ -50,7 +50,7 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `layout.toggle_split_next` | | `split toggle` |
 | `layout.batch` | `commands`, `expected_revision` (optional) | `batch 'COMMAND' ...` |
 | `profiler.get` | | `profile` |
-| `profiler.history` | `since` (optional) | `profile history`, `profile follow [SECONDS]` |
+| `profiler.history` | `since` (optional) | `profile history`, `profile late`, `profile follow [SECONDS]` |
 | `night_light.set` | `mode`: `on`, `off`, `auto`, `toggle`; `temperature` (optional) | `night-light MODE` |
 | `screen_shader.set` | `mode`: `on`, `off`, `toggle` | `screen-shader MODE` |
 | `screen_shader.try` | `path`, null to end it; optional `seconds` (20), `fps`, `plane`, `values`: a shader for a while, whatever is configured | |
@@ -101,22 +101,45 @@ line; `laikactl profile follow [SECONDS]` prints those from now on.
 ```sh
 laikactl profile follow 20 > run.jsonl
 jq -c 'select(.late)' run.jsonl
+laikactl profile late
 ```
+
+`laikactl profile late` sums up what is kept: for each output how many frames were
+late, their causes, which programs had changed something in them (and in how many
+frames altogether), the source of power, and medians of the late frames against
+those of the others. While there are late frames, the log also gets a line about
+them each minute.
 
 Each has `id`, `event` and `at_ms`, when it began, on the system's monotonic
 clock (as Python's `time.monotonic()`). Times are in milliseconds.
 
 | `event` | Also has |
 |---|---|
-| `frame` | `output`; `cpu_ms`, of it `prepare_ms` before drawing; `gpu_ms`, of it `blur_gpu_ms`; `waited_ms`, from the first request for it to its beginning; `fence_ms`, how much of `cpu_ms` was spent waiting for the GPU because the display could not; `shown_ms`, from its beginning until it was on the screen, by the display's own clock if it has one; `late`; `told_ms`, from then until laikawm heard of it, which is long when something held it up; `vblank`, the display's count of refreshes, so that gaps show; `refresh_ms`; `direct_scanout`; `hardware_cursor`; `animating`; `updates`, how often each program (`app_id`, or the namespace of a bar and the like) has changed something visible since the frame before |
+| `frame` | `output`; `cpu_ms`, of it `prepare_ms` before drawing; `gpu_ms`, of it `blur_gpu_ms`; `gpu_began_ms` and `gpu_done_ms`, when the GPU did so, from the beginning of the frame; `gpu_mhz`, its clock just after it got the frame; `since_vblank_ms`, how long after a refresh the frame was begun, and `deadline_ms`, how long it had until the next; `waited_ms`, from the first request for it to its beginning; `fence_ms`, how much of `cpu_ms` was spent waiting for the GPU because the display could not; `shown_ms`, from its beginning until it was on the screen, by the display's own clock if it has one; `late`, more than 1.5 refreshes after its beginning, and its `cause`, see below; `told_ms`, from then until laikawm heard of it, which is long when something held it up; `vblank`, the display's count of refreshes, so that gaps show; `refresh_ms`; `direct_scanout`; `hardware_cursor`; `animating`; `updates`, how often each program (`app_id`, or the namespace of a bar and the like) has changed something visible since the frame before |
 | `unchanged`, `failed` | `output`, `took_ms`: something asked for a frame, but nothing was shown |
 | `commands` | `commands` as in `layout.batch`, `took_ms` without the drawing |
 | `window-opened`, `window-closed` | `window_id`, `app_id`, `took_ms` |
 | `config-loaded` | `took_ms` |
+| `power` | at the start and when any of it changes, checked every two seconds while something is drawn: `battery`, whether it is running down; `profile` of the firmware; `gpu_fastest_mhz`; `gpu_limit_mhz`, what it is allowed; `gpu_throttled`, the reasons for less, such as `pl1` (power) or `thermal` |
 | `wallpaper-uploaded`, `screen-captured` | `took_ms`; only if longer than half a millisecond |
 
-What is unknown is null: `gpu_ms` without `GL_EXT_disjoint_timer_query`, and in a
-nested session `fence_ms`, `shown_ms`, `late`, `told_ms`, `vblank` and the planes. An entry appears once its
+The `cause` of a late frame is a judgement from these numbers:
+
+| `cause` | The frame missed its refresh because |
+|---|---|
+| `cpu` | laikawm itself took too long |
+| `gpu-queue` | the GPU began late: it was busy, mostly with drawing for a program |
+| `gpu-clock` | the GPU took too long, but would have made it at its highest clock |
+| `gpu` | the GPU took too long, and not only for its clock |
+| `display` | nothing: it was ready in time, and shown later all the same |
+| `unknown` | some of the numbers are missing, as after a pause |
+
+Time that the GPU spends on programs in the middle of our frame counts as ours.
+With a variable refresh rate, deadlines and causes mean little.
+
+What is unknown is null: `gpu_ms` without `GL_EXT_disjoint_timer_query`, clock and
+limits of the GPU with other drivers than Intel's `i915`, and in a
+nested session `cause`, `since_vblank_ms`, `deadline_ms`, `fence_ms`, `shown_ms`, `late`, `told_ms`, `vblank` and the planes. An entry appears once its
 frame is complete, or after a second. Ids start again when the profiler does.
 With several outputs, `updates` go to whichever is drawn first.
 
