@@ -342,7 +342,7 @@ fn set_floating_is_idempotent() {
     assert!(!m.is_sticky(a), "tiles are never sticky");
 }
 
-/// PROJECT.md §4.3: the key names the divider's motion, not the window's.
+/// The key names the divider's motion, not the window's.
 #[test]
 fn resize_moves_divider_the_same_way_from_both_sides() {
     let mut m = model();

@@ -11,7 +11,7 @@ query behind it. The nested backend pulls in a winit beta (0.31.0-beta.5).
 
 ## ADR-2: Resize moves dividers
 
-From PROJECT.md §4.3. For direction D: use the innermost divider bounding the
+For direction D: use the innermost divider bounding the
 focused tile on side D; if none, the one on the opposite side; if none, report
 "unchanged". Resizing an outer divider scales the splits inside it. No tile
 is resized below 48 logical pixels.

@@ -10,7 +10,7 @@ python3 tests/nested_config.py target/debug     # configuration, rules, events
 python3 tests/nested_outputs.py target/debug    # several outputs, hotplug
 python3 tests/nested_desktop.py target/debug    # lock, capture, effects
 python3 tests/nested_effects.py target/debug    # batches, hooks, night light, animations, blur
-python3 tests/nested_quickshell.py target/debug # run menu that follows swipes; needs the owner's QML
+python3 tests/nested_quickshell.py target/debug # run menu that follows swipes; needs a QML setup that is not in this repository
 python3 tests/nested_scale.py target/debug      # scale 2 and 1.5
 python3 tests/nested_wallpaper.py target/debug # wallpaper uploads, layer popup, profiler counters
 python3 tests/nested_x11.py target/debug        # X11 programs
@@ -44,17 +44,3 @@ what happened around it; see [IPC.md](IPC.md#profiler).
 The suites do not cover drag and drop, or anything in `native.rs`: displays, mode
 setting, libinput devices, gestures, the lid and console switching. That needs
 a person at a text console; see [SESSION.md](SESSION.md).
-
-## Remote builds
-
-`tools/remote.sh CARGO_ARGS...` mirrors the tree to `~/build/laikawm` on
-the build host and runs cargo there, linking with mold. It never deletes remote
-files. Override with `LAIKAWM_BUILD_HOST` and `LAIKAWM_BUILD_DIR`.
-
-```sh
-LAIKAWM_FETCH=1 tools/remote.sh build --workspace
-python3 tests/nested_smoke.py target/remote
-```
-
-Fetched binaries run here because both machines have the same architecture
-and distribution. If versions drift apart, build locally.

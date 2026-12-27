@@ -244,7 +244,7 @@ impl XdgShellHandler for State {
     }
 
     // minimize_request keeps its default: ignored. There is no minimized
-    // state to put a window in (PROJECT.md §4.4).
+    // state to put a window in.
 }
 
 impl State {

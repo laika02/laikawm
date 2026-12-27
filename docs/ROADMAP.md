@@ -1,18 +1,109 @@
 # Roadmap
 
-Milestones and their acceptance gates are defined in
-[PROJECT.md §15](../PROJECT.md). This file tracks progress only.
+What is left, in order. Sizes: **S** is a small change, **M** a self-contained
+feature, **L** touches most of the drawing code, **XL** is several L. "Ready" means
+that the pinned Smithay (`907cdaa`) has what it takes.
 
-| Milestone | State |
-|---|---|
-| M0 Foundation | Done |
-| M1 Nested vertical slice | Done |
-| M2 Core workflow | Done, except fullscreen across several outputs |
-| M3 Configuration and public IPC | Works, and the owner's Quickshell menu follows its events; an example client in this repository is missing |
-| M4 Native hardware and session | In daily use on one laptop, with suspend and lid; external displays unconfirmed |
-| M5 Interoperability | X11, screen sharing, locking, drag and drop work; input methods unconfirmed; gaps in [PROTOCOLS.md](PROTOCOLS.md) |
-| M6 Appearance and gestures | Done, except the window switcher and titles on tabs, which are put off |
-| M7 Performance, gaming, color | Profiler and measurements, pointer plane; gaming and color not started |
-| M8 Packaging and shell | A session script and desktop entry; no packages |
+## Not tested yet
 
-What comes next, in order, is in [PLAN.md](PLAN.md).
+Written, but nobody has seen it work, or only in simulation:
+
+- external displays: plugging in, unplugging, different scales, switching them off
+- AMD, displays wired to NVIDIA, distributions with systemd, more than 60 Hz
+- variable refresh rate, pointer locking, power use
+- sharing single windows rather than screens, recording into dmabufs
+- input methods, activation, idle protocols, sandboxed programs
+- window rules for workspace, maximized and fullscreen
+- windows that ask to be resized from an edge, or bring their own pointer image
+- night light on a display's gamma tables, swallowing on hardware
+
+What does work is covered by the suites in [TESTING.md](TESTING.md), or confirmed on
+one laptop: suspend and the lid with locking, touchpad swipes, drag and drop, and
+screen sharing in Discord, OBS and a browser.
+
+## Before a public alpha
+
+| | Size | Done when |
+|---|---|---|
+| External displays | tests | Plugging in, unplugging, other scale, lid closed, and suspend with one attached |
+| Two GPUs | tests | A session at 144 Hz beside 75 Hz, and a game drawn by a second GPU |
+| Daily use | time | Two weeks without a crash or a lost window |
+| Other machines | tests | A session on AMD, and one with systemd |
+| Review of security | M | Locking (also new outputs and crashes while locked), who may use capture, input and clipboard protocols, the IPC socket, files sent by clients |
+| Automatic builds | S | Formatting, Clippy, unit tests, and the nested suites under a headless host |
+| Package | S | A clean install, use and removal of an AUR package |
+| `laikactl doctor` | S | Says which of GPU, seat, portals and helpers is missing, without personal data |
+
+## Before 1.0: protocols
+
+1. **fifo and commit-timing. S, ready.** Lets programs, above all games and video
+   players, wait for the display properly. A window out of sight must not block
+   forever: barriers are released there too. Test: a client that waits, seen and
+   unseen.
+2. **wlr-foreign-toplevel-management. S.** Taskbars and docks: titles, states,
+   activate, close. Sits on what the ext list already tracks. Every request goes
+   through a `Command`. Minimize stays ignored.
+3. **wlr-output-power-management. S.** `outputs.power`, for one output at a time.
+4. **wlr-output-management. M.** kanshi, wdisplays, wlr-randr. A change applies as
+   a whole or not at all, and a stale serial is refused. To decide: what a tool
+   sets lasts until the configuration's `output` blocks change, as with other
+   things set by hand. Test: wlr-randr nested, kanshi on hardware.
+5. **wlr-screencopy. M.** Older screenshot and recording tools. Shares the drawing
+   of `capture.rs`, and its rules: trusted clients only, nothing while locked.
+   Last, as current tools and the portal already work without it.
+
+## Before 1.0: gaming
+
+After fifo and commit-timing, and mostly tests at first:
+
+1. **What is there already:** Steam, a Proton and a native game. Pointer locking,
+   fullscreen, a crash while the pointer is locked, direct scanout, explicit sync.
+   The profiler history tells of the last two.
+2. **VRR. S.** Written, never seen working. To add: only for
+   fullscreen windows, as desktops flicker with it.
+3. **Fullscreen across several outputs. M.**
+4. **Tearing. M, not ready.** Smithay cannot flip without waiting, so its DRM
+   backend must change first: here as a patch, or upstream. Off by default, fullscreen only, and only with direct scanout.
+
+## Before 1.0: hardware
+
+1. **Touch screens. M, seat support ready.** Touch goes to the output it belongs
+   to, rotated along with it; three fingers do as on a touchpad. The hosts of the
+   nested tests have no touch device to simulate, so the logic must be testable
+   without one.
+2. **Drawing tablets. M, protocol ready.** Pens with pressure and tilt, mapped to
+   one output; buttons of the pad go to the program. Test: Krita.
+3. **Several GPUs. L, ready but far-reaching.** Everything we draw is written for
+   `GlesRenderer`, not for `MultiRenderer`: windows, blur, captures.
+   Try first: draw all on one GPU, and copy finished frames to displays on others.
+   That leaves the drawing code alone, and is what laptops with an external
+   display on their second GPU need.
+
+## Before 1.0: color
+
+**XL.** The most uncertain part, so it starts with a trial:
+
+1. **Trial:** one ICC profile for one output, applied at the end of the frame:
+   the scene goes to a texture, then through a
+   conversion. Measure its cost. Goes on only if a 4K display holds 60 Hz.
+2. **Profiles per output**, converted by an established library. Without one,
+   nothing is drawn differently or slower.
+3. **What programs declare**, for SDR, by color-management. Blending, blur and
+   captures must agree about it.
+4. **HDR** comes after 1.0: first a trial, then color-management for programs that
+   send HDR, then tone mapping, screenshots, and SDR beside HDR displays.
+
+## Not now
+
+Titles on tabs, a window switcher, accessibility.
+
+## Upkeep
+
+Smithay is pinned (ADR-1). Look at its changes about once a month and before each
+release, on a branch of its own, with all suites and a day of use before it lands.
+
+## Needed to test
+
+An AMD machine; displays on two GPUs at once, or on NVIDIA; a touch screen; a
+drawing tablet; a colorimeter, or a display with a known profile. Reports from such
+machines are welcome.

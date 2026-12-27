@@ -1,7 +1,8 @@
 # Working on laikawm
 
-Read [STATUS.md](STATUS.md) first ("Resume here"), then the relevant part of
-[PROJECT.md](PROJECT.md), the owner's specification. Do not rewrite PROJECT.md.
+Read [README.md](README.md) and [docs/ROADMAP.md](docs/ROADMAP.md) first. If there is
+a `private/` folder, it has the owner's specification (`PROJECT.md`, which you do not
+rewrite) and notes. Nothing from it goes into tracked files.
 
 ## Commands
 
@@ -9,7 +10,6 @@ Read [STATUS.md](STATUS.md) first ("Resume here"), then the relevant part of
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build && for t in tests/nested_*.py; do python3 $t target/debug; done
-tools/remote.sh test --workspace      # same, on the owner's build host
 ```
 
 ## Rules
@@ -27,5 +27,6 @@ tools/remote.sh test --workspace      # same, on the owner's build host
 - GPL-3.0-or-later, `wm-ipc` MIT OR Apache-2.0. Do not copy in incompatible
   code; attribute what is adapted.
 - The owner tests on hardware. Never start laikawm without `--nested`.
-- A feature is done when it was exercised. Update STATUS.md and
-  docs/PROTOCOLS.md in the same commit, and record what was *not* tested.
+- A feature is done when it was exercised. Update docs/PROTOCOLS.md
+  in the same commit, the limits in README.md, and "Not tested yet" in
+  docs/ROADMAP.md.

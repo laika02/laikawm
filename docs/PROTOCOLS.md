@@ -13,11 +13,11 @@
 | linux-dmabuf (v4 feedback when a render node is found) | Advertised; not separately verified |
 | fractional-scale, viewporter | Exercised at scale 1.5 and 2 |
 | cursor-shape | Advertised; shapes shown by the host cursor |
-| wl_data_device | Clipboard exercised; drag and drop works by the owner's report |
+| wl_data_device | Clipboard exercised; drag and drop works, checked by hand |
 | primary-selection | Exercised with wl-clipboard |
 | wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
 | ext-session-lock | Exercised with a gtk-session-lock client, including its crash, and gtklock |
-| ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite; sharing a screen in Discord, OBS and a browser works by the owner's report |
+| ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite; sharing a screen in Discord, OBS and a browser works, checked by hand |
 | ext-workspace | Exercised with `tests/bar.py`, and earlier waybar |
 | virtual-keyboard | Exercised |
 | X11 | Exercised through xwayland-satellite |
