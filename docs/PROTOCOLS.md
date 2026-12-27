@@ -13,11 +13,11 @@
 | linux-dmabuf (v4 feedback when a render node is found) | Advertised; not separately verified |
 | fractional-scale, viewporter | Exercised at scale 1.5 and 2 |
 | cursor-shape | Advertised; shapes shown by the host cursor |
-| wl_data_device | Clipboard exercised; drag and drop untested |
+| wl_data_device | Clipboard exercised; drag and drop works by the owner's report |
 | primary-selection | Exercised with wl-clipboard |
 | wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
 | ext-session-lock | Exercised with a gtk-session-lock client, including its crash, and gtklock |
-| ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite |
+| ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite; sharing a screen in Discord, OBS and a browser works by the owner's report |
 | ext-workspace | Exercised with `tests/bar.py`, and earlier waybar |
 | virtual-keyboard | Exercised |
 | X11 | Exercised through xwayland-satellite |
@@ -33,8 +33,13 @@ time of each flip when it gives one on the monotonic clock.
 
 ## Smithay coverage at the pinned revision
 
-Available but unused: background-effect.
+Available but unused: background-effect, fifo, commit-timing, tablet, touch (in
+the seat), several GPUs (`renderer/multigpu`).
 
-**Missing, needs our own glue:** wlr-output-management, wlr-screencopy,
-tearing-control, color-management. Found by searching `src/wayland`;
-recheck on upgrade.
+**Missing, needs our own glue:** wlr-output-management,
+wlr-output-power-management, wlr-screencopy, wlr-foreign-toplevel-management,
+tearing-control, color-management. The protocol crates have generated code for
+all of them. Found by searching `src/wayland`; recheck on upgrade.
+
+**Missing in the DRM backend:** page flips that do not wait for the display
+(`PAGE_FLIP_ASYNC`), and any color property of an output.
