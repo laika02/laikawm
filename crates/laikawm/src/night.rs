@@ -164,6 +164,9 @@ impl State {
     /// Takes the tint off the displays: what is shown next, such as another
     /// session, may not think of doing it. If we stay after all, it returns.
     pub fn neutral_gamma(&mut self) {
+        if self.hdr_is_on() {
+            self.end_trial();
+        }
         if !self.backend.is_showing() {
             return;
         }
@@ -186,7 +189,9 @@ impl State {
 
     /// Hands the displays their tables, if anything about them changed.
     pub fn update_gamma(&mut self) {
-        if !self.backend.is_showing() || !std::mem::take(&mut self.night.dirty) {
+        // Its tables are not for HDR, and come back after it.
+        if self.hdr_is_on() || !self.backend.is_showing() || !std::mem::take(&mut self.night.dirty)
+        {
             return;
         }
         let kelvin = if self.night_is_on() { self.night_temperature() } else { 6500 };

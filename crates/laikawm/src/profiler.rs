@@ -28,7 +28,7 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 
-use wm_config::{Color, Config};
+use wm_config::{Color, Config, Switch};
 
 use crate::{
     canvas::{Canvas, mix, width},
@@ -757,10 +757,23 @@ impl State {
         }
     }
 
-    /// Starts or stops it, as configured.
+    /// Shows or hides the panel, until the configuration says something new.
+    /// If it is configured to measure, it goes on doing so meanwhile.
+    pub fn switch_profiler(&mut self, switch: Switch) {
+        let shown = self.profiler.as_ref().is_some_and(|p| p.show_panel);
+        self.profiler_forced = Some(match switch {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !shown,
+        });
+        self.apply_profiler();
+    }
+
+    /// Starts or stops it, as configured or set by hand.
     pub fn apply_profiler(&mut self) {
-        let on = self.settings.current.profiler;
-        let show_panel = self.settings.current.profiler_panel;
+        let config = &self.settings.current;
+        let show_panel = self.profiler_forced.unwrap_or(config.profiler_panel);
+        let on = config.profiler || show_panel;
         if on {
             match &mut self.profiler {
                 Some(profiler) => profiler.set_show_panel(show_panel),

@@ -53,6 +53,7 @@ file with a mistake leaves the old colors; `laikactl config validate` finds it.
 | `appearance` | `background`; `border { width; focused; unfocused; urgent; }`; `tabs { height; active; inactive; }`; `corner-radius`; `dim-inactive` (0-1); `shadow { radius; focused; unfocused; }`; `blur`, see below |
 | `animations` | See below |
 | `night-light` | `temperature` (1000-10000 K), `from "20:30"` and `to "07:00"` for a schedule |
+| `screen-shader` | `enabled`, `file`, `fps` (0-240), `pointer` (`"shader"` or `"plane"`), `values`; see below |
 | `focus` | `follows-mouse`; `cross-outputs`: directional focus continues on the next output |
 | `workspaces` | `fresh-at-end`: where `workspace-next` and `workspace-previous` would wrap around, they first stop at a new workspace, numbered above all others. From one without windows, not counting sticky ones, they wrap. Off by default |
 | `input` | `mod` (`"super"` or `"alt"`); `keyboard { layout; variant; options; repeat-delay; repeat-rate; }`; `touchpad` and `mouse`: `natural-scroll`, `middle-emulation`, `left-handed`, `accel-speed`, `accel-profile`; `touchpad` also `tap`, `tap-drag`, `disable-while-typing` |
@@ -170,6 +171,42 @@ What is set by hand lasts until the schedule next changes. Programs such as
 gammastep work too and have precedence on the outputs they control. Quitting
 or switching to another console takes the tint off. Nested sessions keep track of it but show no difference.
 
+## Screen shader
+
+```kdl
+screen-shader {
+    enabled #true
+    values { lines 0.5; glow 0; }
+}
+binds { Mod+Shift+T { screen-shader "toggle"; }; }
+```
+
+Shows everything through a fragment shader. The built-in one looks like an old
+tube; its `values` are `lines`, `apart`, `drift`, `curve`, `mask`, `glow`, `band`
+and `round`, explained in [crt.frag](../config/shaders/crt.frag). What is switched
+by the action or `laikactl screen-shader` lasts until `enabled` is changed.
+
+`file "my.frag"` is another shader, next to the configuration file, and applied
+again whenever it is saved. It is GLSL ES 1.00 with these inputs; `values` replace
+constants declared as `const float NAME = 1.0;`, in capitals or not:
+
+| Input | |
+|---|---|
+| `uniform sampler2D tex`, `varying vec2 v_coords` | The picture, and the place in it; the top left is 0, 0 |
+| `uniform vec2 size`, `uniform float scale` | Of the output, in pixels |
+| `uniform float time` | In seconds. With it, the screen is drawn `fps` times a second, even if nothing else changes, which takes power. With `fps 0` it stays 0 |
+
+A line `//_DEFINES_` after `#version 100` is needed. Any change draws the whole
+output again, and direct scanout is not possible. The pointer goes through the
+shader too, unless `pointer "plane"` leaves it to the display: good for shaders
+that move nothing, but with a curved picture it is beside what it points at.
+
+Screenshots, recordings and the lock screen are without the shader. A shader that
+does not compile is refused and the last one stays; `laikactl get` says why under
+`screen_shader`. One that takes over 100 ms for each of five frames is switched
+off. If a session ends badly within the first 60 frames of a shader, the next one
+starts without it. Neither can help if the GPU itself hangs.
+
 ## Profiler
 
 `profiler on` (or `off`, the default) shows a panel in the lower right corner
@@ -190,6 +227,10 @@ interference):
   panel for all their outputs.
 - The graph shows the CPU and GPU time of the last 120 frames. The dashed line
   is the time between two refreshes; frames above it or late are red.
+
+The `profiler` action, such as `Mod+Shift+P { profiler "toggle"; }`, and
+`laikactl profiler toggle` show and hide the panel. With `profiler on` or
+`counters`, measuring goes on while it is hidden.
 
 `laikactl profile` also reports p50, p95 and p99 timings, `prepare_ms`, the
 part of the CPU time spent before drawing, and `fps`, the frames in that second:
@@ -295,6 +336,8 @@ session is locked.
 | `float` | `#true` or `#false` |
 | `power-outputs` | `"on"` or `"off"` |
 | `night-light` | `"on"`, `"off"`, `"auto"` (by schedule), `"toggle"` |
+| `screen-shader` | `"on"`, `"off"`, `"toggle"` |
+| `profiler` | `"on"`, `"off"`, `"toggle"`: shows or hides its panel |
 | `focus-output`, `move-to-output`, `move-workspace-to-output`, `swap-outputs` | `"left"`, `"right"`, `"up"`, `"down"` |
 | `float-toggle`, `focus-layer-toggle`, `sticky-toggle` | |
 | `maximize-toggle`, `fullscreen-toggle` | |

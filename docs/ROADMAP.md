@@ -16,9 +16,13 @@ Written, but nobody has seen it work, or only in simulation:
 - window rules for workspace, maximized and fullscreen
 - windows that ask to be resized from an edge, or bring their own pointer image
 - night light on a display's gamma tables, swallowing on hardware
+- the screen shader on several displays, its power use, and whether one that is too
+  slow is switched off
+- the HDR trial (`hdr.try`, over IPC only): wide colors, smooth gradients, the
+  backlight meanwhile, and what a crash leaves behind. Programs cannot send HDR
 
 What does work is covered by the suites in [TESTING.md](TESTING.md), or confirmed on
-one laptop: suspend and the lid with locking, touchpad swipes, drag and drop, and
+one laptop: the screen shader, suspend and the lid with locking, touchpad swipes, drag and drop, and
 screen sharing in Discord, OBS and a browser. An automatic test on a second laptop
 drove 144 Hz and 75 Hz side by side, without late frames while cubes drawn by Intel
 and by NVIDIA were spinning. It also covered different scales, moving windows and
@@ -69,7 +73,8 @@ After fifo and commit-timing, and mostly tests at first:
    fullscreen windows, as desktops flicker with it.
 3. **Fullscreen across several outputs. M.**
 4. **Tearing. M, not ready.** Smithay cannot flip without waiting, so its DRM
-   backend must change first: here as a patch, or upstream. Off by default, fullscreen only, and only with direct scanout.
+   backend must change first: here as a patch, or upstream. Off by default, fullscreen only, and only with direct scanout, so not with
+   the screen shader.
 
 ## Before 1.0: hardware
 
@@ -96,7 +101,8 @@ After fifo and commit-timing, and mostly tests at first:
    nothing is drawn differently or slower.
 3. **What programs declare**, for SDR, by color-management. Blending, blur and
    captures must agree about it.
-4. **HDR** comes after 1.0: first a trial, then color-management for programs that
+4. **HDR** comes after 1.0. A trial switches one display for some seconds. Next is
+   color-management for programs that
    send HDR, then tone mapping, screenshots, and SDR beside HDR displays.
 
 ## Not now

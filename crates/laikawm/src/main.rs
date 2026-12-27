@@ -10,6 +10,7 @@ mod cursor;
 mod drag;
 mod effects;
 mod handlers;
+mod hdr;
 mod history;
 mod hooks;
 mod input;
@@ -24,6 +25,7 @@ mod profiler;
 mod prompt;
 mod protocols;
 mod render;
+mod shader;
 mod state;
 mod swallow;
 mod swipe;
@@ -141,6 +143,7 @@ fn main() -> Result<()> {
     state.init_xwayland();
     state.watch_night_schedule();
     state.apply_profiler();
+    state.start_shader();
     state.watch_config();
 
     event_loop
@@ -168,6 +171,8 @@ fn main() -> Result<()> {
     }
 
     event_loop.run(None, &mut state, State::after_events)?;
+    // It is not what ended this session.
+    state.drop_shader();
     tracing::info!("clean shutdown");
     Ok(())
 }

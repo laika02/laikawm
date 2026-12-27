@@ -147,6 +147,9 @@ impl State {
             }
             Action::PowerOutputs(on) => self.power_outputs(on),
             Action::NightLight(mode) => self.set_night_light(mode, None),
+            Action::Profiler(switch) => self.switch_profiler(switch),
+            // The log and the state say so if it does not work.
+            Action::ScreenShader(switch) => drop(self.switch_shader(switch)),
             Action::Quit { confirm: false } => self.quit(),
             Action::Quit { confirm: true } => self.ask_to_quit(),
         }

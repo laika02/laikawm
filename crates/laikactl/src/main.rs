@@ -45,6 +45,8 @@ Usage: laikactl [--socket PATH] COMMAND
   nested-outputs [N...]        connect exactly these simulated outputs
   outputs on|off               switch all displays on or off
   night-light on|off|auto|toggle   'auto' follows the configured schedule
+  screen-shader on|off|toggle
+  profiler on|off|toggle           shows or hides its panel
   profile                      frame times, if the configuration says 'profiler on'
   profile history              every frame kept and what happened in between,
                                one per line, oldest first
@@ -122,6 +124,8 @@ fn request(args: &[&str]) -> Result<(String, Value, Option<String>)> {
         ["reload"] => ("config.reload", json!({})),
         ["profile"] => ("profiler.get", json!({})),
         ["night-light", mode] => ("night_light.set", json!({ "mode": mode })),
+        ["profiler", mode] => ("profiler.show", json!({ "mode": mode })),
+        ["screen-shader", mode] => ("screen_shader.set", json!({ "mode": mode })),
         ["batch", commands @ ..] if !commands.is_empty() => {
             let commands = commands.iter().map(|text| {
                 let words: Vec<_> = text.split_whitespace().collect();

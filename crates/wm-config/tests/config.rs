@@ -145,6 +145,10 @@ fn effects_and_hooks() {
                 workspace-switch { curve "linear"; }
             }
             night-light { temperature 3500; from "21:30"; to "06:00"; }
+            screen-shader {
+                enabled #true; file "looks/a.frag"; fps 0; pointer "plane"
+                values { lines 0.5; Glow 1; lines 0.25; }
+            }
             hook event="window-opened" app-id="^mpv$" { exec "a" "b"; exec-sh "c d"; }
             hook event="locked" { exec "e"; }
             binds { Mod+N { night-light "toggle"; }; }
@@ -161,6 +165,13 @@ fn effects_and_hooks() {
     assert_eq!(animations.workspace_switch.curve, Curve::LINEAR);
     assert!(!animations.workspace_switch.duration.is_zero(), "keeps its default");
     assert_eq!(config.night_light.schedule, Some((21 * 60 + 30, 6 * 60)));
+    let shader = &config.screen_shader;
+    assert!(shader.enabled && shader.pointer_plane && shader.fps == 0.0);
+    let file = shader.file.as_ref().unwrap();
+    assert!(file.ends_with("looks/a.frag") && config.files.contains(file));
+    assert_eq!(shader.values, [("Glow".to_string(), 1.0), ("lines".to_string(), 0.25)]);
+    let usual = Config::builtin().screen_shader;
+    assert!(!usual.enabled && usual.file.is_none() && !usual.pointer_plane);
     assert_eq!(config.hooks[0].commands, [vec!["a", "b"], vec!["sh", "-c", "c d"]]);
     assert!(config.hooks[0].matches("window-opened", Some("mpv")));
     assert!(!config.hooks[0].matches("window-opened", Some("foot")));
@@ -190,6 +201,10 @@ fn effects_and_hooks() {
         ("animations { window-open { spring 1.5 800; }; }", "damping (0.2-1)"),
         ("animations { window-open { spring 1 800; duration-ms 9; }; }", "without 'duration-ms'"),
         ("night-light { from \"20:00\"; }", "both 'from' and 'to'"),
+        ("screen-shader { pointer \"mouse\"; }", "\"shader\" or \"plane\""),
+        ("screen-shader { values { lines \"dark\"; }; }", "a number from"),
+        ("binds { Mod+C { screen-shader \"auto\"; }; }", "\"toggle\""),
+        ("binds { Mod+C { profiler \"counters\"; }; }", "\"toggle\""),
         ("night-light { from \"24:00\"; to \"7:00\"; }", "21:30"),
         ("hook event=\"nothing\" { exec \"a\"; }", "window-opened"),
         ("hook event=\"locked\" { quit; }", "can only 'exec'"),

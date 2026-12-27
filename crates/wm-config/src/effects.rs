@@ -1,5 +1,6 @@
 //! Settings for how things look and move, and for reacting to events.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use regex::Regex;
@@ -232,6 +233,27 @@ pub enum NightMode {
     Off,
     /// By the schedule.
     Auto,
+    Toggle,
+}
+
+/// A fragment shader over everything an output shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenShader {
+    pub enabled: bool,
+    /// The built-in one if there is none.
+    pub file: Option<PathBuf>,
+    /// How often one that moves by itself does so. With 0 it keeps still.
+    pub fps: f64,
+    /// Leave the pointer on its hardware plane, out of the shader.
+    pub pointer_plane: bool,
+    /// Constants of the shader to set to something else.
+    pub values: Vec<(String, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Switch {
+    On,
+    Off,
     Toggle,
 }
 

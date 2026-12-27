@@ -13,7 +13,8 @@ use regex::Regex;
 use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
 pub use effects::{
-    Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode, Spring,
+    Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode, ScreenShader,
+    Spring, Switch,
 };
 pub use keys::{Key, ModKey, Mods};
 
@@ -32,6 +33,9 @@ pub enum Action {
     /// Switches all displays on or off. Input switches them on again.
     PowerOutputs(bool),
     NightLight(NightMode),
+    ScreenShader(Switch),
+    /// Shows or hides the panel.
+    Profiler(Switch),
     Quit {
         /// Ask on screen first.
         confirm: bool,
@@ -162,6 +166,7 @@ pub struct Config {
     pub blur: Blur,
     pub animations: Animations,
     pub night_light: NightLight,
+    pub screen_shader: ScreenShader,
     pub hooks: Vec<Hook>,
     /// Whether to measure how long frames take.
     pub profiler: bool,

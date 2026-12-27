@@ -22,7 +22,11 @@ use smithay::{
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::gles::GlesRenderer,
+        renderer::{
+            Color32F,
+            element::{RenderElement, RenderElementStates},
+            gles::GlesRenderer,
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
@@ -55,6 +59,8 @@ use crate::{
 /// 10-bit formats would leave client buffers of the common 8-bit formats
 /// ineligible for direct scanout.
 const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+const DEEP_FORMATS: [Fourcc; 4] =
+    [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010, Fourcc::Argb2101010, Fourcc::Abgr2101010];
 /// Pause before trying again after the hardware refused a frame.
 const RETRY: Duration = Duration::from_millis(100);
 
@@ -87,10 +93,51 @@ struct Monitor {
     wanted: bool,
     /// A frame is on its way to the screen.
     flipping: bool,
+    /// Since when.
+    queued: std::time::Instant,
     /// That frame shows the lock screen and nothing else.
     flipping_locked: bool,
     /// A timer will answer frame callbacks, as no page flip is going to.
     pacing: bool,
+}
+
+/// What came of drawing a frame.
+struct Rendered {
+    unchanged: bool,
+    states: RenderElementStates,
+    direct_scanout: bool,
+    hardware_cursor: bool,
+    /// How long the GPU was waited for.
+    fence: Duration,
+}
+
+impl Monitor {
+    fn render<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[E],
+        background: Color32F,
+    ) -> Result<Rendered> {
+        let flags =
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let frame = self
+            .drm
+            .render_frame(renderer, elements, background, flags)
+            .map_err(|e| anyhow!("render: {e}"))?;
+        let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
+        let hardware_cursor = frame.cursor_element.is_some();
+        // Displays that take no fence must not see a half-finished image.
+        let mut fence = Duration::ZERO;
+        if frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+        {
+            let began = std::time::Instant::now();
+            let _ = element.sync.wait();
+            fence = began.elapsed();
+        }
+        let (unchanged, states) = (frame.is_empty, frame.states);
+        Ok(Rendered { unchanged, states, direct_scanout, hardware_cursor, fence })
+    }
 }
 
 /// Opens the seat, the GPU and the input devices. Outputs come up later, in
@@ -277,6 +324,40 @@ impl Native {
         self.drm_fd().set_gamma(crtc, red, green, blue)
     }
 
+    /// The display, its connector and pipe, if there is just one.
+    pub fn only_display(&self) -> Result<(DrmDeviceFd, connector::Handle, crtc::Handle)> {
+        let mut all = self.monitors.iter();
+        let (Some((crtc, monitor)), None) = (all.next(), all.next()) else {
+            bail!("only with a single display");
+        };
+        if !self.manager.device().is_atomic() {
+            bail!("the driver is too old");
+        }
+        Ok((self.drm_fd(), monitor.connector, *crtc))
+    }
+
+    /// Draws a display's frames with 10 bits a color, or with 8 as usual.
+    pub fn deep_color(&mut self, crtc: crtc::Handle, deep: bool) -> Result<String> {
+        let codes: &[Fourcc] = if deep { &DEEP_FORMATS } else { &COLOR_FORMATS };
+        let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
+        let allocator = self.manager.allocator().clone();
+        let monitor = self.monitors.get(&crtc).context("no such display")?;
+        let mut why = anyhow!("the GPU cannot draw in such a format");
+        for code in codes {
+            let modifiers: Vec<_> =
+                formats.iter().filter(|f| f.code == *code).map(|f| f.modifier).collect();
+            if modifiers.is_empty() {
+                continue;
+            }
+            let allocator = allocator.clone();
+            match monitor.drm.with_compositor(|c| c.set_format(allocator, *code, modifiers)) {
+                Ok(()) => return Ok(code.to_string()),
+                Err(e) => why = anyhow!("{code}: {e}"),
+            }
+        }
+        Err(why)
+    }
+
     fn monitor_named(&mut self, name: &str) -> Option<&mut Monitor> {
         self.monitors.values_mut().find(|m| m.name == name)
     }
@@ -417,6 +498,12 @@ impl State {
             })
             .map(|(crtc, m)| (*crtc, m.name.clone()))
             .collect();
+        // Switching to HDR itself is announced like a change of displays.
+        let as_before = stale.is_empty()
+            && wanted.iter().all(|w| native.monitors.get(&w.2).is_some_and(|m| m.mode == w.5));
+        if !as_before && self.hdr_is_on() {
+            self.end_trial();
+        }
         for (crtc, name) in stale {
             if let Some(native) = self.backend.native() {
                 native.monitors.remove(&crtc);
@@ -500,10 +587,12 @@ impl State {
                 drm,
                 wanted: true,
                 flipping: false,
+                queued: std::time::Instant::now(),
                 flipping_locked: false,
                 pacing: false,
             };
             native.monitors.insert(crtc, monitor);
+            crate::hdr::clean(&native.drm_fd(), info.handle());
         }
         let Some(monitor) = native.monitors.get_mut(&crtc) else {
             return Ok(());
@@ -550,6 +639,9 @@ impl State {
     /// Another virtual terminal comes to the front.
     fn session_paused(&mut self) {
         tracing::info!("session paused");
+        if self.hdr_is_on() {
+            self.end_trial();
+        }
         // Releases will go to whoever has the keyboard then.
         self.release_input();
         if let Some(native) = self.backend.native() {
@@ -584,6 +676,10 @@ impl State {
 
     /// Switches all displays on or off, keeping everything else as it is.
     pub fn power_outputs(&mut self, on: bool) {
+        // Any input asks for them to be on.
+        if !on && self.hdr_is_on() {
+            self.end_trial();
+        }
         let Some(native) = self.backend.native().filter(|n| n.powered != on && n.active) else {
             return;
         };
@@ -654,7 +750,15 @@ impl State {
             profiler.record_attempt(&self.screens[index].output.name());
             profiler.begin(self.backend.renderer(), animating);
         }
-        let elements = self.output_elements(index, (0, 0).into(), true);
+        if self.hdr_is_on() && self.lock.is_active() {
+            // The lock is not shown through the shader that converts.
+            self.end_trial();
+        }
+        let mut elements = self.output_elements(index, (0, 0).into(), true);
+        let shaded = match self.screen_shader {
+            Some(_) => self.shade(index, (0, 0).into(), &mut elements),
+            None => None,
+        };
         if let Some(profiler) = &mut self.profiler {
             profiler.prepared();
         }
@@ -669,24 +773,15 @@ impl State {
         };
         monitor.wanted = false;
 
-        let flags =
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let frame = monitor
-            .drm
-            .render_frame(&mut native.renderer, &elements, background, flags)
-            .map_err(|e| anyhow!("render: {e}"))?;
-        let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
-        let hardware_cursor = frame.cursor_element.is_some();
-        // Displays that take no fence must not see a half-finished image.
-        let mut fence = Duration::ZERO;
-        if frame.needs_sync()
-            && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
-        {
-            let began = std::time::Instant::now();
-            let _ = element.sync.wait();
-            fence = began.elapsed();
-        }
-        let (unchanged, states) = (frame.is_empty, frame.states);
+        let renderer = &mut native.renderer;
+        let frame = match shaded {
+            // The windows are in the scene, so that knows which of them show.
+            Some((shown, states)) => {
+                Rendered { states, ..monitor.render(renderer, &shown, background)? }
+            }
+            None => monitor.render(renderer, &elements, background)?,
+        };
+        let Rendered { unchanged, states, direct_scanout, hardware_cursor, fence } = frame;
         if unchanged {
             if let Some(profiler) = &mut self.profiler {
                 profiler.record_unchanged(&monitor.name);
@@ -716,6 +811,7 @@ impl State {
             }
             return Ok(());
         }
+        self.hdr_drawn();
         let feedback = self.presentation_feedback(index, &states);
         let Some(native) = self.backend.native() else {
             return Ok(());
@@ -725,6 +821,7 @@ impl State {
         };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
         (monitor.flipping, monitor.flipping_locked) = (true, locked);
+        monitor.queued = std::time::Instant::now();
         if let Some(profiler) = &mut self.profiler {
             let millihertz = mode_of(monitor.mode).refresh.max(1000);
             let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
@@ -753,6 +850,7 @@ impl State {
         };
         monitor.flipping = false;
         let locked = std::mem::take(&mut monitor.flipping_locked);
+        let took = monitor.queued.elapsed();
         match monitor.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
                 let flags = match time {
@@ -769,6 +867,7 @@ impl State {
             Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
         }
         let name = monitor.name.clone();
+        self.shader_shown(took);
         if let Some(profiler) = &mut self.profiler {
             let told = time.map(|t| Duration::from(now).saturating_sub(t));
             profiler.shown(&name, told, sequence);

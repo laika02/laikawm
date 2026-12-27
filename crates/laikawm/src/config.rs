@@ -139,7 +139,12 @@ impl State {
             (&new.outputs, &new.touchpad, &new.mouse) != (&old.outputs, &old.touchpad, &old.mouse);
         self.refresh_looks();
         self.watch_night_schedule();
+        let new = &self.settings.current;
+        if (new.profiler, new.profiler_panel) != (old.profiler, old.profiler_panel) {
+            self.profiler_forced = None;
+        }
         self.apply_profiler();
+        self.shader_reconfigured(old.screen_shader.enabled);
         self.stop_repeat();
         if self.mode.is_some() && !self.settings.binds.contains_key(&self.mode) {
             self.mode = None;
@@ -147,6 +152,7 @@ impl State {
         self.watch_config();
         self.sync();
         // Either way damage tracking starts afresh, for changed styles.
+        self.forget_scenes();
         if hardware {
             self.reconfigure_hardware();
         }
