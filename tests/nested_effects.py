@@ -492,8 +492,23 @@ def history(t):
     assert any(f["waited_ms"] for f in frames)
     assert not frames[-1]["animating"], "resizing with keys does not"
     # A nested session never learns when a frame is on the screen.
-    native = ("late", "shown_ms", "fence_ms", "told_ms", "vblank")
+    native = ("late", "shown_ms", "fence_ms", "told_ms", "vblank", "cause", "since_vblank_ms", "deadline_ms")
     assert all(f[key] is None for f in frames for key in native)
+    power = [e for e in entries if e["event"] == "power"]
+    assert power and power[0]["battery"] in (True, False, None), power
+    # What the GPU's own clock says has to fit ours.
+    told = [f for f in frames if f["gpu_done_ms"] is not None]
+    if any(f["gpu_ms"] for f in frames):
+        assert len(told) > len(frames) * 0.9, (len(told), len(frames))
+        for f in told:
+            assert abs(f["gpu_done_ms"] - f["gpu_began_ms"] - f["gpu_ms"]) < 0.01, f
+            assert -0.2 < f["gpu_began_ms"] < 100, f
+    if power[0]["gpu_fastest_mhz"]:
+        clocks = [f["gpu_mhz"] for f in frames if f["gpu_mhz"]]
+        assert len(clocks) > len(frames) / 2, (len(clocks), len(frames))
+        assert max(clocks) <= power[0]["gpu_fastest_mhz"] * 1.1, max(clocks)
+    summary = json.loads(t.ctl("profile", "late").stdout)
+    assert summary["power_now"]["event"] == "power" and summary["outputs"] == {}, summary
     assert all(0 <= time.monotonic() * 1e3 - e["at_ms"] < 60000 for e in entries)
 
     # Animations are off in the harness unless asked for.

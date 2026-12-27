@@ -35,6 +35,8 @@
   old tube. Also as an action, and with files and values of your own.
 - `profiler "toggle"` as an action, and `laikactl profiler toggle`, show and hide
   the profiler's panel.
+- `laikactl profile late` says how many frames were late and why, from the clocks
+  of the GPU and the display; the log gets a line a minute while there are any.
 - Workspaces follow the fingers evenly, however fast these are and whenever the
   touchpad reports; `gestures { workspace-distance 350; }` says how far.
 - `gestures { speed-limit 5; }`: how fast swipes move workspaces at most.
