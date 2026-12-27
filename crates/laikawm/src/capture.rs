@@ -13,10 +13,14 @@ use smithay::{
             Bind, BufferType, Color32F, ExportMem, Offscreen, buffer_type,
             damage::OutputDamageTracker,
             gles::{GlesRenderer, GlesTexture},
+            sync::SyncPoint,
         },
     },
     output::{Output, WeakOutput},
-    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
+    reexports::{
+        calloop::{Interest, Mode, PostAction, generic::Generic},
+        wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
+    },
     utils::{Buffer, Physical, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
@@ -291,7 +295,7 @@ impl State {
             canvas.and_then(|mut canvas| {
                 canvas.copy(renderer, &buffer, size, &elements, background)?;
                 capture.canvas = Some(canvas);
-                Ok(())
+                Ok(SyncPoint::signaled())
             })
         } else {
             match get_dmabuf(&buffer) {
@@ -304,7 +308,7 @@ impl State {
             }
         };
         match result {
-            Ok(()) => {
+            Ok(done) => {
                 if let Some(profiler) = &mut self.profiler {
                     if shm {
                         profiler.capture.served_shm += 1;
@@ -312,7 +316,7 @@ impl State {
                         profiler.capture.served_dmabuf += 1;
                     }
                 }
-                frame.success(Transform::Normal, None, self.clock.now());
+                self.deliver(frame, done);
             }
             Err(e) => {
                 if let Some(profiler) = &mut self.profiler {
@@ -321,6 +325,34 @@ impl State {
                 tracing::warn!("capture: {e:#}");
                 frame.fail(CaptureFailureReason::Unknown);
             }
+        }
+    }
+}
+
+impl State {
+    /// Tells the client that its picture is there once the GPU has drawn it. Nothing
+    /// here waits for that: it can take most of a refresh.
+    fn deliver(&mut self, frame: Frame, done: SyncPoint) {
+        let time = self.clock.now();
+        let Some(fence) = done.export() else {
+            match done.wait() {
+                Ok(()) => frame.success(Transform::Normal, None, time),
+                Err(_) => frame.fail(CaptureFailureReason::Unknown),
+            }
+            return;
+        };
+        let mut frame = Some(frame);
+        // Readable once it is signaled.
+        let source = Generic::new(fence, Interest::READ, Mode::Level);
+        let watch = self.loop_handle.insert_source(source, move |_, _, _| {
+            if let Some(frame) = frame.take() {
+                frame.success(Transform::Normal, None, time);
+            }
+            Ok(PostAction::Remove)
+        });
+        // The frame went with the source, and has failed by that.
+        if let Err(e) = watch {
+            tracing::warn!("capture: cannot wait for the GPU: {e}");
         }
     }
 }
@@ -334,7 +366,7 @@ fn draw<T>(
     age: usize,
     elements: &[OutputElement],
     background: Color32F,
-) -> Result<()>
+) -> Result<SyncPoint>
 where
     GlesRenderer: Bind<T>,
 {
@@ -342,7 +374,7 @@ where
     let result = tracker
         .render_output(renderer, &mut framebuffer, age, elements, background)
         .map_err(|e| anyhow!("draw: {e}"))?;
-    result.sync.wait().map_err(|_| anyhow!("interrupted"))
+    Ok(result.sync)
 }
 
 fn draw_into(
@@ -351,7 +383,7 @@ fn draw_into(
     size: Extent,
     elements: &[OutputElement],
     background: Color32F,
-) -> Result<()> {
+) -> Result<SyncPoint> {
     draw(renderer, target, &mut size.tracker(), 0, elements, background)
 }
 
@@ -373,8 +405,8 @@ impl Canvas {
         elements: &[OutputElement],
         background: Color32F,
     ) -> Result<()> {
-        // A new tracker draws everything, whatever the age.
-        draw(renderer, &mut self.texture, &mut self.tracker, 1, elements, background)?;
+        // A new tracker draws everything, whatever the age. Reading back waits for it.
+        let _ = draw(renderer, &mut self.texture, &mut self.tracker, 1, elements, background)?;
         copy_to_shm(renderer, &mut self.texture, buffer, size)
     }
 }

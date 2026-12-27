@@ -17,7 +17,7 @@
 | primary-selection | Exercised with wl-clipboard |
 | wlr- and ext-data-control | Advertised; one of them exercised with wl-clipboard |
 | ext-session-lock | Exercised with a gtk-session-lock client, including its crash, and gtklock |
-| ext-image-copy-capture | Output SHM capture exercised with grim and a persistent recorder across lock transitions. Window and DMA-BUF capture untested in the nested suite; sharing a screen in Discord, OBS and a browser works, checked by hand |
+| ext-image-copy-capture | Output capture into SHM and linear DMA-BUFs exercised with grim and persistent recorders, SHM also across lock transitions. Window capture untested in the nested suite; sharing a screen in Discord, OBS and a browser works, checked by hand |
 | ext-workspace | Exercised with `tests/bar.py`, and earlier waybar |
 | virtual-keyboard | Exercised |
 | X11 | Exercised through xwayland-satellite |

@@ -12,7 +12,7 @@ import pathlib
 import signal
 import sys
 
-from clients import Painter, Recorder
+from clients import GpuRecorder, Painter, Recorder
 from harness import main, rect_of, step, wait
 
 CONFIG = """
@@ -85,6 +85,21 @@ def scenario(t):
     wait("reloaded", lambda: Recorder(path).record() != last)
     compare("another radius")
     step("each frame of a recording is as complete as a first one")
+
+    gpu = GpuRecorder(path)
+    # The fourth byte means nothing in this format.
+    colors = lambda pixels: [pixels[i::4] for i in range(3)]
+    for i in range(12):
+        a.paint(0xFF000000 | 0x143C5A * (i + 1) & 0xFFFFFF, 40 * i, 20 * i, 300, 200)
+        a.commit()
+        a.sync()
+        # It must be complete when we are told, not only soon after.
+        assert colors(gpu.record()) == colors(Recorder(path).record()), f"picture {i}"
+    gpu.ask()
+    a.commit()
+    gpu.sock.close()
+    last = recorder.record()
+    step("one that stays on the GPU shows the same, and may end in the middle")
 
     recorder.ask()
     recorder.sync()

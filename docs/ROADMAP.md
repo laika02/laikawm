@@ -11,7 +11,7 @@ Written, but nobody has seen it work, or only in simulation:
 - pulling the cable of a display, and closing the lid with one attached
 - AMD, displays wired to NVIDIA, distributions with systemd
 - variable refresh rate, pointer locking, power use
-- sharing single windows rather than screens, recording into dmabufs
+- sharing single windows rather than screens
 - input methods, activation, idle protocols, sandboxed programs
 - window rules for workspace, maximized and fullscreen
 - windows that ask to be resized from an edge, or bring their own pointer image

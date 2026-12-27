@@ -2,6 +2,7 @@
 nested_capture.py. They speak the wire protocol themselves."""
 
 import array
+import ctypes
 import mmap
 import os
 import select
@@ -225,6 +226,67 @@ class Recorder(Client):
         self.ask()
         assert self.wait()
         return bytes(self.memory)
+
+
+class GpuRecorder(Recorder):
+    """The same into a buffer on the GPU, like OBS. Its memory is read back."""
+
+    def __init__(self, path):
+        self.modifiers = []
+        super().__init__(path)
+        gbm = self.gbm = ctypes.CDLL("libgbm.so.1")
+        for name in ("create_device", "bo_create_with_modifiers", "bo_map"):
+            getattr(gbm, "gbm_" + name).restype = ctypes.c_void_p
+        gbm.gbm_bo_get_modifier.restype = ctypes.c_uint64
+        node = next(
+            f"/dev/dri/{name}"
+            for name in os.listdir("/dev/dri")
+            if name.startswith("render") and os.stat(f"/dev/dri/{name}").st_rdev == self.device
+        )
+        self.node = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+        device = ctypes.c_void_p(gbm.gbm_create_device(self.node))
+        # Linear, as reading back others gives their raw or compressed contents.
+        assert 0 in self.modifiers, self.modifiers
+        usable = (ctypes.c_uint64 * 1)(0)
+        w, h = self.size
+        self.bo = gbm.gbm_bo_create_with_modifiers(device, w, h, self.XRGB, usable, len(usable))
+        assert self.bo, "no buffer"
+        self.bo = ctypes.c_void_p(self.bo)
+        dmabuf, params, self.buffer = self.bind("zwp_linux_dmabuf_v1", 3), self.new(), self.new()
+        self.send(dmabuf, 1, struct.pack("I", params))
+        modifier = gbm.gbm_bo_get_modifier(self.bo)
+        for plane in range(gbm.gbm_bo_get_plane_count(self.bo)):
+            offset = gbm.gbm_bo_get_offset(self.bo, plane)
+            stride = gbm.gbm_bo_get_stride_for_plane(self.bo, plane)
+            fd = gbm.gbm_bo_get_fd_for_plane(self.bo, plane)
+            layout = (plane, offset, stride, modifier >> 32, modifier & 0xFFFFFFFF)
+            self.send(params, 1, struct.pack("IIIII", *layout), fd)
+            self.fd = fd
+        self.send(params, 3, struct.pack("IiiII", self.buffer, w, h, self.XRGB, 0))
+        self.sync()
+
+    XRGB = int.from_bytes(b"XR24", "little")
+
+    def on_session(self, event, body):
+        if event == 2:
+            self.device = struct.unpack_from("Q", body, 4)[0]
+        if event == 3 and struct.unpack_from("I", body)[0] == self.XRGB:
+            length = struct.unpack_from("I", body, 4)[0]
+            self.modifiers = list(struct.unpack_from(f"{length // 8}Q", body, 8))
+        super().on_session(event, body)
+
+    def record(self):
+        self.ask()
+        assert self.wait()
+        # Readable once nothing on the GPU is still writing to it.
+        assert select.select([self.fd], [], [], 0)[0], "told before the GPU was done"
+        w, h = self.size
+        stride, data = ctypes.c_uint32(), ctypes.c_void_p()
+        at = self.gbm.gbm_bo_map(self.bo, 0, 0, w, h, 1, ctypes.byref(stride), ctypes.byref(data))
+        assert at, "cannot read the buffer"
+        rows = [ctypes.string_at(at + y * stride.value, w * 4) for y in range(h)]
+        self.gbm.gbm_bo_unmap(self.bo, data)
+        return b"".join(rows)
 
 
 class Aspect(Client):

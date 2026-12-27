@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recording the screen, as with OBS, no longer holds everything up until the GPU has
+  drawn the picture.
 - Virtual machines and remote desktops can get the keys that are bound here.
   `shortcuts-inhibit-toggle`, by default Mod+Escape, takes them back.
 - `install.sh` builds, installs and removes laikawm on Arch-based distributions.
