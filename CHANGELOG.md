@@ -31,6 +31,10 @@
   they were started from.
 - Window contents keep still while a window changes size, rather than being
   stretched.
+- `screen-shader`: everything through a shader, by default one that looks like an
+  old tube. Also as an action, and with files and values of your own.
+- `profiler "toggle"` as an action, and `laikactl profiler toggle`, show and hide
+  the profiler's panel.
 - Workspaces follow the fingers evenly, however fast these are and whenever the
   touchpad reports; `gestures { workspace-distance 350; }` says how far.
 - `gestures { speed-limit 5; }`: how fast swipes move workspaces at most.

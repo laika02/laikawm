@@ -11,7 +11,7 @@ use crate::effects::LayerRule;
 use crate::{
     Action, Animation, Animations, Bind, Binds, Blur, Color, Config, Curve, Error, Hook, Key,
     Keyboard, Match, ModKey, NightLight, NightMode, OutputConfig, Pointer, Rule, RuleEffect,
-    Shadow, Trigger,
+    ScreenShader, Shadow, Switch, Trigger,
 };
 
 fn number(value: &KdlValue) -> Option<f64> {
@@ -53,6 +53,13 @@ pub fn base() -> Config {
             workspace_switch: NO_ANIMATION,
         },
         night_light: NightLight { temperature: 4000, schedule: None },
+        screen_shader: ScreenShader {
+            enabled: false,
+            file: None,
+            fps: 30.0,
+            pointer_plane: false,
+            values: Vec::new(),
+        },
         hooks: Vec::new(),
         profiler: false,
         profiler_panel: false,
@@ -189,6 +196,18 @@ impl Source<'_> {
         Ok(out)
     }
 
+    fn switch(&self, node: &KdlNode) -> Result<Switch> {
+        Ok(match self.string(node)? {
+            "on" => Switch::On,
+            "off" => Switch::Off,
+            "toggle" => Switch::Toggle,
+            _ => {
+                let what = "\"on\", \"off\" or \"toggle\"";
+                return Err(self.error(node, format!("'{}' needs {what}", node.name().value())));
+            }
+        })
+    }
+
     fn workspace(&self, node: &KdlNode) -> Result<WorkspaceId> {
         Ok(WorkspaceId(self.int(node, 1, i32::MAX)? as u32))
     }
@@ -302,6 +321,8 @@ impl Source<'_> {
                 "off" => Action::PowerOutputs(false),
                 _ => return Err(self.error(node, "'power-outputs' needs \"on\" or \"off\"")),
             },
+            "screen-shader" => Action::ScreenShader(self.switch(node)?),
+            "profiler" => Action::Profiler(self.switch(node)?),
             "night-light" => Action::NightLight(match self.string(node)? {
                 "on" => NightMode::On,
                 "off" => NightMode::Off,
@@ -492,6 +513,49 @@ impl Source<'_> {
         }
         night.schedule = from.zip(to);
         Ok(())
+    }
+
+    fn screen_shader(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
+        let shader = &mut config.screen_shader;
+        for n in self.block(node)? {
+            match n.name().value() {
+                "enabled" => shader.enabled = self.boolean(n)?,
+                "file" => {
+                    let target = self.path_to(self.string(n)?);
+                    // A change to it counts like one to the configuration.
+                    config.files.push(target.clone());
+                    shader.file = Some(target);
+                }
+                "fps" => shader.fps = self.float(n, 0.0, 240.0)?,
+                "pointer" => {
+                    shader.pointer_plane = match self.string(n)? {
+                        "shader" => false,
+                        "plane" => true,
+                        _ => return Err(self.error(n, "'pointer' needs \"shader\" or \"plane\"")),
+                    }
+                }
+                "values" => {
+                    for n in self.block(n)? {
+                        let name = n.name().value().to_string();
+                        let value = self.float(n, -1e6, 1e6)?;
+                        // Later files may override.
+                        shader.values.retain(|(other, _)| *other != name);
+                        shader.values.push((name, value));
+                    }
+                }
+                _ => return Err(self.unknown(n, "screen-shader")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Of a file named in this one.
+    fn path_to(&self, name: &str) -> PathBuf {
+        let target = Path::new(name);
+        match (target.strip_prefix("~"), std::env::var_os("HOME")) {
+            (Ok(rest), Some(home)) => Path::new(&home).join(rest),
+            _ => self.path.parent().unwrap_or(Path::new("")).join(target),
+        }
     }
 
     fn hook(&self, node: &KdlNode) -> Result<Hook> {
@@ -814,6 +878,7 @@ impl Source<'_> {
                 }
                 "animations" => self.animations(&mut config.animations, node)?,
                 "night-light" => self.night_light(&mut config.night_light, node)?,
+                "screen-shader" => self.screen_shader(config, node)?,
                 "profiler" => match self.string(node)? {
                     "on" => (config.profiler, config.profiler_panel) = (true, true),
                     "counters" => (config.profiler, config.profiler_panel) = (true, false),
@@ -926,11 +991,7 @@ impl Source<'_> {
         let Some(name) = name else {
             return Err(self.error(node, format!("'include' needs {what}")));
         };
-        let target = Path::new(name);
-        let target = match (target.strip_prefix("~"), std::env::var_os("HOME")) {
-            (Ok(rest), Some(home)) => Path::new(&home).join(rest),
-            _ => self.path.parent().unwrap_or(Path::new("")).join(target),
-        };
+        let target = self.path_to(name);
         if optional && !target.exists() {
             // Watched all the same, so that it counts once it appears.
             config.files.push(target);

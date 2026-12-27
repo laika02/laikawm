@@ -22,7 +22,11 @@ use smithay::{
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::gles::GlesRenderer,
+        renderer::{
+            Color32F,
+            element::{RenderElement, RenderElementStates},
+            gles::GlesRenderer,
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
@@ -87,10 +91,51 @@ struct Monitor {
     wanted: bool,
     /// A frame is on its way to the screen.
     flipping: bool,
+    /// Since when.
+    queued: std::time::Instant,
     /// That frame shows the lock screen and nothing else.
     flipping_locked: bool,
     /// A timer will answer frame callbacks, as no page flip is going to.
     pacing: bool,
+}
+
+/// What came of drawing a frame.
+struct Rendered {
+    unchanged: bool,
+    states: RenderElementStates,
+    direct_scanout: bool,
+    hardware_cursor: bool,
+    /// How long the GPU was waited for.
+    fence: Duration,
+}
+
+impl Monitor {
+    fn render<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[E],
+        background: Color32F,
+    ) -> Result<Rendered> {
+        let flags =
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let frame = self
+            .drm
+            .render_frame(renderer, elements, background, flags)
+            .map_err(|e| anyhow!("render: {e}"))?;
+        let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
+        let hardware_cursor = frame.cursor_element.is_some();
+        // Displays that take no fence must not see a half-finished image.
+        let mut fence = Duration::ZERO;
+        if frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+        {
+            let began = std::time::Instant::now();
+            let _ = element.sync.wait();
+            fence = began.elapsed();
+        }
+        let (unchanged, states) = (frame.is_empty, frame.states);
+        Ok(Rendered { unchanged, states, direct_scanout, hardware_cursor, fence })
+    }
 }
 
 /// Opens the seat, the GPU and the input devices. Outputs come up later, in
@@ -500,6 +545,7 @@ impl State {
                 drm,
                 wanted: true,
                 flipping: false,
+                queued: std::time::Instant::now(),
                 flipping_locked: false,
                 pacing: false,
             };
@@ -654,7 +700,11 @@ impl State {
             profiler.record_attempt(&self.screens[index].output.name());
             profiler.begin(self.backend.renderer(), animating);
         }
-        let elements = self.output_elements(index, (0, 0).into(), true);
+        let mut elements = self.output_elements(index, (0, 0).into(), true);
+        let shaded = match self.screen_shader {
+            Some(_) => self.shade(index, (0, 0).into(), &mut elements),
+            None => None,
+        };
         if let Some(profiler) = &mut self.profiler {
             profiler.prepared();
         }
@@ -669,24 +719,15 @@ impl State {
         };
         monitor.wanted = false;
 
-        let flags =
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let frame = monitor
-            .drm
-            .render_frame(&mut native.renderer, &elements, background, flags)
-            .map_err(|e| anyhow!("render: {e}"))?;
-        let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
-        let hardware_cursor = frame.cursor_element.is_some();
-        // Displays that take no fence must not see a half-finished image.
-        let mut fence = Duration::ZERO;
-        if frame.needs_sync()
-            && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
-        {
-            let began = std::time::Instant::now();
-            let _ = element.sync.wait();
-            fence = began.elapsed();
-        }
-        let (unchanged, states) = (frame.is_empty, frame.states);
+        let renderer = &mut native.renderer;
+        let frame = match shaded {
+            // The windows are in the scene, so that knows which of them show.
+            Some((shown, states)) => {
+                Rendered { states, ..monitor.render(renderer, &shown, background)? }
+            }
+            None => monitor.render(renderer, &elements, background)?,
+        };
+        let Rendered { unchanged, states, direct_scanout, hardware_cursor, fence } = frame;
         if unchanged {
             if let Some(profiler) = &mut self.profiler {
                 profiler.record_unchanged(&monitor.name);
@@ -725,6 +766,7 @@ impl State {
         };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
         (monitor.flipping, monitor.flipping_locked) = (true, locked);
+        monitor.queued = std::time::Instant::now();
         if let Some(profiler) = &mut self.profiler {
             let millihertz = mode_of(monitor.mode).refresh.max(1000);
             let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
@@ -753,6 +795,7 @@ impl State {
         };
         monitor.flipping = false;
         let locked = std::mem::take(&mut monitor.flipping_locked);
+        let took = monitor.queued.elapsed();
         match monitor.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
                 let flags = match time {
@@ -769,6 +812,7 @@ impl State {
             Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
         }
         let name = monitor.name.clone();
+        self.shader_shown(took);
         if let Some(profiler) = &mut self.profiler {
             let told = time.map(|t| Duration::from(now).saturating_sub(t));
             profiler.shown(&name, told, sequence);

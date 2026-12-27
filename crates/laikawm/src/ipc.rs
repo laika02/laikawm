@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
-use wm_config::NightMode;
+use wm_config::{NightMode, ScreenShader, Switch};
 use wm_core::{Command, WindowId};
 use wm_ipc::{MAX_REQUEST, PROTOCOL_VERSION, RpcError};
 
@@ -80,6 +80,28 @@ struct NestedParams {
 #[serde(deny_unknown_fields)]
 struct PowerParams {
     on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShaderParams {
+    /// None ends it before its time.
+    path: Option<std::path::PathBuf>,
+    seconds: Option<u64>,
+    /// Leave the pointer on its hardware plane, out of the shader.
+    #[serde(default)]
+    plane: bool,
+    /// How often one that moves by itself does so in a second.
+    fps: Option<f64>,
+    /// For constants of the shader.
+    #[serde(default)]
+    values: std::collections::BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchParams {
+    mode: String,
 }
 
 #[derive(Deserialize)]
@@ -170,7 +192,7 @@ fn changes(old: &Value, new: &Value) -> Vec<Value> {
             Some(_) => {}
         }
     }
-    for part in ["workspaces", "outputs", "mode", "config", "night_light"] {
+    for part in ["workspaces", "outputs", "mode", "config", "night_light", "screen_shader"] {
         if old[part] != new[part] {
             events.push(json!({ "event": format!("{part}_changed"), part: new[part] }));
         }
@@ -347,6 +369,41 @@ impl State {
                 self.set_night_light(mode, params.temperature);
                 Ok(json!({ "outcome": "changed" }))
             }
+            "screen_shader.set" | "profiler.show" => {
+                let params: SwitchParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let switch = match params.mode.as_str() {
+                    "on" => Switch::On,
+                    "off" => Switch::Off,
+                    "toggle" => Switch::Toggle,
+                    _ => return Err(RpcError::invalid_params("mode: on, off or toggle")),
+                };
+                if method == "profiler.show" {
+                    self.switch_profiler(switch);
+                } else {
+                    self.switch_shader(switch).map_err(RpcError::failed)?;
+                }
+                Ok(json!({ "outcome": "changed" }))
+            }
+            "screen_shader.try" => {
+                let params: ShaderParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let Some(path) = params.path else {
+                    self.end_trial();
+                    return Ok(json!({ "outcome": "changed" }));
+                };
+                let time =
+                    std::time::Duration::from_secs(params.seconds.unwrap_or(20).clamp(1, 600));
+                let wanted = ScreenShader {
+                    enabled: true,
+                    file: Some(path),
+                    fps: params.fps.unwrap_or(30.0).clamp(0.0, 240.0),
+                    pointer_plane: params.plane,
+                    values: params.values.into_iter().collect(),
+                };
+                self.try_shader(&wanted, time).map_err(|e| RpcError::failed(format!("{e:#}")))?;
+                Ok(json!({ "outcome": "changed" }))
+            }
             "profiler.get" => {
                 let off = || RpcError::failed("it is off: put 'profiler on' in the configuration");
                 self.profiler.as_ref().map(|p| p.report()).ok_or_else(off)
@@ -513,6 +570,7 @@ impl State {
                 "mode": self.night_mode(),
                 "temperature": self.night_temperature(),
             },
+            "screen_shader": self.shader_state(),
             "outputs": outputs,
             "workspaces": workspaces,
             "windows": windows,

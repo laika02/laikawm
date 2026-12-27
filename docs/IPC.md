@@ -52,6 +52,9 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `profiler.get` | | `profile` |
 | `profiler.history` | `since` (optional) | `profile history`, `profile follow [SECONDS]` |
 | `night_light.set` | `mode`: `on`, `off`, `auto`, `toggle`; `temperature` (optional) | `night-light MODE` |
+| `screen_shader.set` | `mode`: `on`, `off`, `toggle` | `screen-shader MODE` |
+| `screen_shader.try` | `path`, null to end it; optional `seconds` (20), `fps`, `plane`, `values`: a shader for a while, whatever is configured | |
+| `profiler.show` | `mode`: `on`, `off`, `toggle` | `profiler MODE` |
 | `outputs.power` | `on` | `outputs on`, `outputs off` |
 | `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |
 | `workspace.swap_with_output` | `direction` | `swap-outputs DIR` |
@@ -156,6 +159,7 @@ answered, and events wait until it is unlocked.
 | `workspaces_changed`, `outputs_changed` | `workspaces`, `outputs`, complete |
 | `mode_changed` | `mode`, null for the normal one |
 | `night_light_changed` | `night_light`: `on`, `mode`, `temperature` |
+| `screen_shader_changed` | `screen_shader`: `on`, and `error` if it is not as wanted |
 | `config_changed` | `config`: `path` and `error` |
 | `swipe` | `phase`, `fingers`, `direction`, `progress`, `meant` and `speed` at the end |
 

@@ -196,7 +196,11 @@ impl State {
             }
             profiler.begin(self.backend.renderer(), animating);
         }
+        let began = std::time::Instant::now();
         let result = self.render_nested();
+        if matches!(result, Ok(true)) {
+            self.shader_shown(began.elapsed());
+        }
         // The host does not say how often it refreshes, nor when.
         if let (Some(profiler), Some(name)) = (&mut self.profiler, primary_name.as_deref()) {
             match &result {
@@ -256,10 +260,19 @@ impl State {
     /// Draws all outputs. Returns false if nothing had changed on screen.
     fn render_nested(&mut self) -> Result<bool> {
         let mut elements = Vec::new();
+        let mut shaded = Vec::new();
         for slot in self.backend.nested().map(|n| n.slots()).unwrap_or_default() {
             let index = self.screens.iter().position(|s| s.output.name() == slot.name);
             if let Some(index) = index {
-                elements.extend(self.output_elements(index, (slot.offset, 0).into(), true));
+                let offset = (slot.offset, 0).into();
+                if self.screen_shader.is_some() {
+                    let mut scene = self.output_elements(index, (0, 0).into(), true);
+                    if let Some((shown, _)) = self.shade(index, offset, &mut scene) {
+                        shaded.extend(shown);
+                        continue;
+                    }
+                }
+                elements.extend(self.output_elements(index, offset, true));
             }
         }
         if let Some(profiler) = &mut self.profiler {
@@ -285,11 +298,20 @@ impl State {
         let age = window.buffer_age().unwrap_or(0);
         let damage = {
             let (renderer, mut framebuffer) = window.bind().map_err(|e| anyhow!("bind: {e}"))?;
-            damage_tracker
-                .render_output(renderer, &mut framebuffer, age, &elements, background)
-                .map_err(|e| anyhow!("draw: {e}"))?
-                .damage
-                .cloned()
+            // Either all outputs go through a shader, or none.
+            if shaded.is_empty() {
+                damage_tracker
+                    .render_output(renderer, &mut framebuffer, age, &elements, background)
+                    .map_err(|e| anyhow!("draw: {e}"))?
+                    .damage
+                    .cloned()
+            } else {
+                damage_tracker
+                    .render_output(renderer, &mut framebuffer, age, &shaded, background)
+                    .map_err(|e| anyhow!("draw: {e}"))?
+                    .damage
+                    .cloned()
+            }
         };
         let Some(damage) = damage else {
             return Ok(false);

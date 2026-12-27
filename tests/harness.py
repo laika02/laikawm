@@ -218,6 +218,7 @@ class Session:
         self.env |= {
             "XDG_RUNTIME_DIR": str(self.runtime),
             "XDG_CONFIG_HOME": str(work),
+            "XDG_STATE_HOME": str(work / "state"),
             "HOME": str(work),
             "ENV": "",
         }

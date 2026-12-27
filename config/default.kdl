@@ -70,6 +70,15 @@ night-light {
     // to "07:00"
 }
 
+// A look for the whole screen, by default that of an old tube. "screen-shader" in
+// a binding switches it, such as: Mod+Shift+T { screen-shader "toggle"; }
+screen-shader {
+    enabled #false
+    // file "my.frag"        // another one, next to this file
+    fps 30                   // for what moves by itself; 0 holds it still
+    // values { lines 0.5; } // constants of the shader
+}
+
 focus {
     follows-mouse #false
     // Whether e.g. focus "left" continues on the output to the left.
