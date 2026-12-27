@@ -4,31 +4,105 @@ use std::time::Duration;
 
 use regex::Regex;
 
-/// Easing: a cubic Bézier curve from (0, 0) to (1, 1), given by the two
-/// control points between them, as in CSS.
+/// How something gets from its beginning, 0, to its end, 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Curve(pub [f64; 4]);
+pub enum Curve {
+    /// A cubic Bézier curve from (0, 0) to (1, 1), given by the two control
+    /// points between them, as in CSS.
+    Bezier([f64; 4]),
+    Spring(Spring),
+}
+
+/// Pulls towards its end, however fast something already is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    /// 1 arrives without going too far, less swings.
+    pub damping: f64,
+    /// More is faster.
+    pub stiffness: f64,
+    /// At the start, in whole ways per second.
+    pub velocity: f64,
+    /// Never faster than this, in the same unit. Infinite if there is no limit.
+    pub limit: f64,
+}
+
+impl Spring {
+    /// Close enough to the end: a pixel on a wide screen.
+    const NEAR: f64 = 0.0005;
+    /// Seconds between two looks at it.
+    const STEP: f64 = 0.002;
+
+    /// Radians per second, if nothing damped it.
+    fn frequency(self) -> f64 {
+        self.stiffness.sqrt()
+    }
+
+    /// Where it is and how fast some time after it was somewhere at some speed.
+    fn step(self, seconds: f64) -> impl Fn((f64, f64)) -> (f64, f64) {
+        // One formula will do: exactly 1 would divide by zero.
+        let damping = self.damping.min(0.9999);
+        let decay = damping * self.frequency();
+        let swing = self.frequency() * (1.0 - damping * damping).sqrt();
+        let (sin, cos) = (swing * seconds).sin_cos();
+        let rest = (-decay * seconds).exp();
+        let limit = self.limit;
+        let most = if limit.is_finite() { limit * seconds.max(0.0) } else { limit };
+        move |(at, speed)| {
+            let a = at - 1.0;
+            let b = (speed + decay * a) / swing;
+            let moved = rest * (a * cos + b * sin) - a;
+            let speed = rest * ((b * swing - decay * a) * cos - (a * swing + decay * b) * sin);
+            (at + moved.clamp(-most, most), speed.clamp(-limit, limit))
+        }
+    }
+
+    fn start(self) -> (f64, f64) {
+        (0.0, self.velocity.clamp(-self.limit, self.limit))
+    }
+
+    fn at(self, seconds: f64) -> f64 {
+        if self.limit.is_infinite() {
+            return self.step(seconds)(self.start()).0;
+        }
+        // There is no formula for one that is held back.
+        let steps = (seconds / Self::STEP) as u32;
+        let step = self.step(Self::STEP);
+        let now = (0..steps).fold(self.start(), |now, _| step(now));
+        self.step(seconds - steps as f64 * Self::STEP)(now).0
+    }
+
+    /// Until it stays near its end.
+    fn duration(self) -> Duration {
+        let step = self.step(Self::STEP);
+        let (mut now, mut last) = (self.start(), 0);
+        for i in 0..(8.0 / Self::STEP) as u32 {
+            if (now.0 - 1.0).abs() > Self::NEAR {
+                last = i;
+            }
+            now = step(now);
+        }
+        Duration::from_secs_f64((last + 2) as f64 * Self::STEP)
+    }
+}
 
 impl Curve {
-    pub const LINEAR: Self = Self([0.0, 0.0, 1.0, 1.0]);
+    pub const LINEAR: Self = Self::Bezier([0.0, 0.0, 1.0, 1.0]);
+    /// Quick at first, then slowing down.
+    pub const SWIFT: Self = Self::Bezier([0.2, 0.8, 0.2, 1.0]);
 
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "linear" => Self::LINEAR,
-            "ease" => Self([0.25, 0.1, 0.25, 1.0]),
-            "ease-in" => Self([0.42, 0.0, 1.0, 1.0]),
-            "ease-out" => Self([0.0, 0.0, 0.58, 1.0]),
-            "ease-in-out" => Self([0.42, 0.0, 0.58, 1.0]),
+            "ease" => Self::Bezier([0.25, 0.1, 0.25, 1.0]),
+            "ease-in" => Self::Bezier([0.42, 0.0, 1.0, 1.0]),
+            "ease-out" => Self::Bezier([0.0, 0.0, 0.58, 1.0]),
+            "ease-in-out" => Self::Bezier([0.42, 0.0, 0.58, 1.0]),
             _ => return None,
         })
     }
 
-    /// Progress at a point in time, both from 0 to 1. Curves may overshoot.
-    pub fn at(self, time: f64) -> f64 {
-        if time <= 0.0 || time >= 1.0 {
-            return time.clamp(0.0, 1.0);
-        }
-        let Self([x1, y1, x2, y2]) = self;
+    /// The height of a Bézier curve at a time from 0 to 1.
+    fn bezier([x1, y1, x2, y2]: [f64; 4], time: f64) -> f64 {
         let along = |a: f64, b: f64, s: f64| {
             let r = 1.0 - s;
             3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
@@ -52,6 +126,44 @@ impl Curve {
 pub struct Animation {
     pub duration: Duration,
     pub curve: Curve,
+}
+
+impl Animation {
+    pub fn spring(damping: f64, stiffness: f64) -> Self {
+        Self::sprung(Spring { damping, stiffness, velocity: 0.0, limit: f64::INFINITY })
+    }
+
+    fn sprung(spring: Spring) -> Self {
+        Self { duration: spring.duration(), curve: Curve::Spring(spring) }
+    }
+
+    /// The same for something that is already moving, by so many whole ways
+    /// per second. Only springs can take that up, and not without limit: with
+    /// little of the way left, any speed is a lot, and it would shoot past.
+    /// `limit` is the most it may do from there on.
+    pub fn moving(self, velocity: f64, limit: Option<f64>) -> Self {
+        let Curve::Spring(spring) = self.curve else { return self };
+        if self.duration.is_zero() || !velocity.is_finite() {
+            return self;
+        }
+        let most = spring.frequency();
+        let velocity = velocity.clamp(-0.5 * most, 1.2 * most);
+        let limit = limit.filter(|l| *l > 0.0).unwrap_or(f64::INFINITY);
+        Self::sprung(Spring { velocity, limit, ..spring })
+    }
+
+    /// Progress after some time, from 0 to 1. It may overshoot on the way.
+    pub fn at(&self, elapsed: Duration) -> f64 {
+        if elapsed >= self.duration {
+            return 1.0;
+        }
+        match self.curve {
+            Curve::Bezier(points) => {
+                Curve::bezier(points, elapsed.as_secs_f64() / self.duration.as_secs_f64())
+            }
+            Curve::Spring(spring) => spring.at(elapsed.as_secs_f64()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,18 +268,92 @@ impl Hook {
 mod tests {
     use super::*;
 
+    /// Progress of a named curve after so many of 100 milliseconds.
+    fn after(name: &str, ms: u64) -> f64 {
+        let curve = Curve::named(name).unwrap();
+        Animation { duration: Duration::from_millis(100), curve }.at(Duration::from_millis(ms))
+    }
+
     #[test]
     fn curves() {
         for name in ["linear", "ease", "ease-in", "ease-out", "ease-in-out"] {
-            let curve = Curve::named(name).unwrap();
-            assert_eq!((curve.at(-1.0), curve.at(0.0), curve.at(1.0)), (0.0, 0.0, 1.0));
-            let steps: Vec<_> = (0..=20).map(|i| curve.at(i as f64 / 20.0)).collect();
+            let steps: Vec<_> = (0..=20).map(|i| after(name, i * 5)).collect();
+            assert!(steps[0].abs() < 1e-6 && steps[20] == 1.0);
             assert!(steps.is_sorted(), "{name}: {steps:?}");
         }
-        assert!((Curve::LINEAR.at(0.3) - 0.3).abs() < 1e-6);
+        assert!((after("linear", 30) - 0.3).abs() < 1e-6);
         // As in browsers.
-        assert!((Curve::named("ease").unwrap().at(0.5) - 0.8024).abs() < 1e-3);
-        assert!(Curve::named("ease-out").unwrap().at(0.3) > 0.4);
+        assert!((after("ease", 50) - 0.8024).abs() < 1e-3);
+        assert!(after("ease-out", 30) > 0.4);
+    }
+
+    /// Progress each millisecond.
+    fn course(animation: Animation) -> Vec<f64> {
+        (0..=animation.duration.as_millis() as u64)
+            .map(|ms| animation.at(Duration::from_millis(ms)))
+            .collect()
+    }
+
+    fn furthest(animation: Animation) -> f64 {
+        course(animation).into_iter().fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn springs_start_at_the_speed_given_and_come_to_rest() {
+        for damping in [0.2, 0.5, 0.8, 1.0] {
+            for stiffness in [50.0, 800.0, 5000.0] {
+                let still = Animation::spring(damping, stiffness);
+                let most = 1.2 * f64::sqrt(stiffness);
+                for velocity in [0.0, 5.0, -3.0, 1e9] {
+                    let moving = still.moving(velocity, None);
+                    let steps = course(moving);
+                    let (first, last) = (steps[0], steps[steps.len() - 1]);
+                    assert!(first.abs() < 1e-9 && last == 1.0);
+                    // Nor does it jump at the end.
+                    assert!((steps[steps.len() - 2] - 1.0).abs() < 0.01, "{moving:?}");
+                    let start = moving.at(Duration::from_micros(10)) * 1e5;
+                    let expected = velocity.clamp(-0.5 * f64::sqrt(stiffness), most);
+                    let tolerance = 1e-5 * stiffness * 5.0 + 1e-3;
+                    assert!((start - expected).abs() < tolerance, "{start} {expected}");
+                }
+                assert_eq!(still.moving(f64::NAN, None), still);
+                assert_eq!(still.moving(0.0, None), still);
+            }
+        }
+        // Just enough to feel: some 30 of 1920 pixels, and no more than an
+        // eighth of what is left of the way at any speed.
+        let usual = Animation::spring(0.8, 800.0);
+        assert!((1.01..1.02).contains(&furthest(usual)), "{}", furthest(usual));
+        assert!((250..400).contains(&usual.duration.as_millis()), "{:?}", usual.duration);
+        let thrown = furthest(usual.moving(1e9, None));
+        assert!(thrown < 1.125, "{thrown}");
+        assert!(furthest(Animation::spring(1.0, 800.0)) <= 1.0);
+        // Curves know no speed, and what is off stays off.
+        let curve = Animation { duration: Duration::from_millis(9), curve: Curve::SWIFT };
+        assert_eq!(curve.moving(5.0, Some(1.0)), curve);
+        let off = Animation { duration: Duration::ZERO, ..usual };
+        assert_eq!((off.moving(5.0, None), off.at(Duration::ZERO)), (off, 1.0));
+    }
+
+    #[test]
+    fn limited_springs_keep_to_the_limit() {
+        let usual = Animation::spring(0.8, 800.0);
+        for velocity in [0.0, 1e9, -1e9] {
+            for limit in [0.5, 5.0, 40.0] {
+                let limited = usual.moving(velocity, Some(limit));
+                let steps = course(limited);
+                let fastest = steps.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+                // The last one goes to the very end.
+                assert!(fastest <= limit * 1e-3 + 6e-4, "{limit}: {fastest}");
+                assert!(furthest(limited) < 1.125, "{limit} {velocity}");
+                assert_eq!(steps[steps.len() - 1], 1.0);
+            }
+        }
+        // One that is never reached changes nothing.
+        let (free, limited) = (course(usual), course(usual.moving(0.0, Some(1e6))));
+        assert!(free.iter().zip(&limited).all(|(a, b)| (a - b).abs() < 1e-6));
+        let quick = |a: Animation| course(a).iter().position(|x| *x > 0.97).unwrap();
+        assert!(quick(usual) < 150 && quick(usual.moving(1e9, Some(5.0))) > 190);
     }
 
     #[test]

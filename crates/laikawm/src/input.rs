@@ -73,6 +73,17 @@ fn resizes(bind: &Bind) -> Option<Vec<Command>> {
     bind.actions.iter().map(resize).collect()
 }
 
+/// How far the fingers themselves have gone sideways. What Smithay passes on is
+/// accelerated, for pointers: with that, workspaces would go further for quick
+/// fingers than for slow ones, and not come back to where they were.
+fn unaccelerated_dx<I: InputBackend + 'static>(event: &I::GestureSwipeUpdateEvent) -> Option<f64> {
+    use smithay::reexports::input::event::gesture::{
+        GestureEventCoordinates, GestureSwipeUpdateEvent,
+    };
+    let event = (event as &dyn std::any::Any).downcast_ref::<GestureSwipeUpdateEvent>()?;
+    Some(event.dx_unaccelerated())
+}
+
 impl State {
     fn mods(&self, mods: &ModifiersState) -> Mods {
         let ModifiersState { ctrl, alt, shift, logo, .. } = *mods;
@@ -252,7 +263,9 @@ impl State {
             InputEvent::GestureSwipeUpdate { event } => {
                 let (delta, time) = (event.delta(), event.time());
                 if self.swipe.is_some() {
-                    self.swipe_update(delta);
+                    let sideways = unaccelerated_dx::<I>(&event).unwrap_or(delta.x);
+                    let time = Duration::from_micros(time.micros());
+                    self.swipe_update((sideways, delta.y).into(), time);
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time, delta });
                 }
@@ -260,7 +273,11 @@ impl State {
             InputEvent::GestureSwipeEnd { event } => {
                 let (cancelled, time) = (event.cancelled(), event.time());
                 if self.swipe.is_some() {
-                    self.swipe_end(cancelled);
+                    if cancelled {
+                        self.swipe_given_up();
+                    } else {
+                        self.swipe_end(false);
+                    }
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     let serial = SERIAL_COUNTER.next_serial();
                     let event = GestureSwipeEndEvent { serial, time, cancelled };

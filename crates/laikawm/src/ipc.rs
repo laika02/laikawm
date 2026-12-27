@@ -381,7 +381,7 @@ impl State {
                 if self.swipe.is_none() {
                     self.swipe_begin(params.fingers);
                 }
-                self.swipe_update((params.dx, params.dy).into());
+                self.swipe_update((params.dx, params.dy).into(), self.clock.now().into());
                 if params.end || params.cancel {
                     self.swipe_end(params.cancel);
                 }

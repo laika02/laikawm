@@ -59,7 +59,7 @@ file with a mistake leaves the old colors; `laikactl config validate` finds it.
 | `output "NAME"` | `mode "1920x1080@60"`, `scale`, `position X Y`, `rotation` (0, 90, 180, 270), `vrr`, `enabled`. The name is the connector or `"make model serial"` |
 | `cursor` | `theme`, `size` |
 | `environment` | `NAME "value"`, for programs laikawm starts |
-| `gestures` | `swipe-left fingers=3 { ... }`, also `-right`, `-up`, `-down`; the last two take `follow=#true` |
+| `gestures` | `swipe-left fingers=3 { ... }`, also `-right`, `-up`, `-down`; the last two take `follow=#true`; `workspace-distance` (100-2000) and `speed-limit` (1-50, or 0 for none), see below |
 
 `output`, `touchpad`, `mouse` and swipes have no effect when nested.
 
@@ -121,16 +121,28 @@ The others are `window-close`, `window-move`, `window-resize` and
 `workspace-switch`. For resizing with held keys, a `"linear"` curve that takes
 as long as one repetition (1000 / `repeat-rate` ms) is the smoothest. `curve` takes `"linear"`, `"ease"`, `"ease-in"`,
 `"ease-out"`, `"ease-in-out"` or the numbers of a CSS `cubic-bezier()`. A
-duration of 0 turns one off. Only the picture is animated: focus, clicks and
-IPC go by the final places at once. When a window changes size its contents
-are not stretched; the edge moves over them. Dragging is never animated.
+duration of 0 turns one off.
+
+Instead of both, `spring 0.8 800` takes a damping (0.2-1; 1 does not swing) and
+a stiffness (50-5000; more is faster), and lasts until it is at rest. For
+`workspace-switch`, a spring goes on at the speed that the workspaces have: that of the fingers letting go, or of a switch that was
+still under way.
+
+Only the picture is animated: focus, clicks and IPC go by the final places at
+once. When a window changes size its contents are not stretched; the edge moves over them. Dragging is never animated.
 
 ## Swipes
 
 With animations on, a left or right swipe whose only action changes the
 workspace (`workspace-next`, `workspace-previous`, `workspace`,
 `workspace-back-and-forth`) moves it in along with the fingers. Letting go after a
-third of the way, or with a flick, switches; otherwise it slides back. The
+third of the way, or with a flick, switches; otherwise it slides back.
+`workspace-distance` is how far fingers go for all of the way, 350 by default;
+with more, workspaces move less for the same movement. `speed-limit` is how
+many workspaces may go by in a second at most, both under the fingers and, with a
+`spring`, after they let go; there is none by default. Going back by some
+millimetres at the end calls a swipe off; the small bounce of fingers lifted in a
+hurry does not. The
 next workspace always comes from the right and the previous one from the left:
 bind `workspace-next` to `swipe-left` for a picture that goes with the fingers,
 or to `swipe-right` for one that goes against them. All other swipes act once, at the end.

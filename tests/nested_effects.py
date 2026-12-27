@@ -335,6 +335,99 @@ def swipes(t):
         wait("arrival", lambda: edges("around again") == still, 3)
     step("a swipe past the end leads to a fresh workspace, and leaves none behind")
 
+    # A slow spring that swings: five radians a second.
+    configure(t, SLOW.rstrip().removesuffix("}") + """workspace-switch { spring 0.2 50; }
+    }
+    workspaces { fresh-at-end #true; }
+    gestures {
+        swipe-right fingers=3 { workspace-next; }
+        swipe-left fingers=3 { workspace-previous; }
+    }""")
+    time.sleep(0.3)
+
+    def place(e):
+        """How far off the workspace is, by all the borders in sight."""
+        for off in {x - known for x in e for known in still}:
+            if [x + off for x in still if 0 <= x + off < 1280] == e:
+                return off
+
+    def let_go(pause):
+        """Pulls the workspace to the left by a third and lets go. Where it is
+        then, until it is at rest."""
+        # Over a few frames, as a touchpad reports it.
+        for _ in range(14):
+            swipe(dx=10)
+            time.sleep(0.008)
+        for _ in range(4 if pause else 0):
+            time.sleep(0.03)
+            swipe(dx=0)
+        wait("the fingers' place", lambda: not pause or place(edges("held")) == -475)
+        swipe(cancel=True)
+        seen = []
+        time.sleep(0.1)
+        for _ in range(60):
+            seen.append(place(edges("swinging")))
+            if len(seen) > 12 and seen[-4:] == [0] * 4:
+                return [off for off in seen if off is not None]
+        raise AssertionError(f"it does not come to rest: {seen}")
+
+    # 130 of 350 units are 475 of 1280 pixels.
+    resting, thrown = let_go(True), let_go(False)
+    print(f"    let go at rest: {resting[:9]}\n    thrown: {thrown[:9]}", flush=True)
+    assert 20 < max(resting) < 400, "it swings past its place"
+    assert thrown[0] < resting[0] - 50, "it first goes on the way it was thrown"
+    # With nothing left of the way, there is nothing to swing.
+    for _ in range(12):
+        swipe(dx=40)
+    wait("all of it", lambda: not edges("all of it"))
+    swipe(end=True)
+    assert active() == 2
+    for _ in range(6):
+        assert not edges("let go"), "it swings though it was there already"
+    t.ctl("workspace", 1)
+    wait("rest", lambda: edges("rest") == still, 8)
+    step("springs go on at the speed of the fingers, swing, and come to rest")
+
+    # One workspace in a second at most, under the fingers and after them.
+    configure(t, """animations { enabled #true; workspace-switch { spring 0.8 800; }; }
+    workspaces { fresh-at-end #true; }
+    gestures {
+        speed-limit 1
+        swipe-right fingers=3 { workspace-next; }
+        swipe-left fingers=3 { workspace-previous; }
+    }""")
+    time.sleep(0.3)
+    began = time.monotonic()
+    for _ in range(12):
+        swipe(dx=40)
+        time.sleep(0.008)
+    at = [place(edges("limited"))]
+    took = time.monotonic() - began
+    assert at[0] is not None and -1280 * took - 30 < at[0] < 0, (at, took)
+    swipe(end=True)
+    assert active() == 2
+    wait("arrival", lambda: not edges("limited"), 3)
+    assert time.monotonic() - began > 0.9, "faster than it may"
+    t.ctl("workspace", 1)
+    wait("the first again", lambda: edges("limited") == still, 3)
+    assert numbers() == [1]
+
+    # Fingers lifted in a hurry bounce back a little. That is no way back.
+    for back, there in ((-8, 2), (-60, 1)):
+        configure(t, SLOW + """workspaces { fresh-at-end #true; }
+        gestures { swipe-right fingers=3 { workspace-next; }; }""")
+        for _ in range(9):
+            swipe(dx=40)
+            time.sleep(0.008)
+        for _ in range(3):
+            swipe(dx=back)
+            time.sleep(0.004)
+        swipe(end=True)
+        assert active() == there, (back, active())
+        t.ctl("workspace", 1)
+        time.sleep(1.7)
+    step("swipes keep to a speed limit, and a bounce at the end does not undo them")
+
 
 def sticky(t):
     """One stays in front of the workspaces sliding past."""

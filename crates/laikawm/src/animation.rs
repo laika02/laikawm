@@ -1,7 +1,10 @@
 //! Windows on the move. Animations only change what is drawn: the model,
 //! clients and input already see where things end up.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::renderer::{
@@ -44,8 +47,18 @@ pub struct Strip {
 }
 
 impl Strip {
+    fn exact(&self, now: Instant) -> f64 {
+        self.from as f64 * (1.0 - progress(self.start, &self.animation, now))
+    }
+
     fn offset(&self, now: Instant) -> i32 {
-        (self.from as f64 * (1.0 - progress(self.start, &self.animation, now))).round() as i32
+        self.exact(now).round() as i32
+    }
+
+    /// In pixels per second.
+    fn speed(&self, now: Instant) -> f64 {
+        const SOON: Duration = Duration::from_millis(1);
+        (self.exact(now + SOON) - self.exact(now)) / SOON.as_secs_f64()
     }
 }
 
@@ -115,8 +128,7 @@ pub struct Ghost {
 }
 
 fn progress(start: Instant, animation: &Animation, now: Instant) -> f64 {
-    let elapsed = now.saturating_duration_since(start).as_secs_f64();
-    animation.curve.at(elapsed / animation.duration.as_secs_f64().max(1e-3))
+    animation.at(now.saturating_duration_since(start))
 }
 
 fn is_over(start: Instant, animation: &Animation, now: Instant) -> bool {
@@ -324,12 +336,15 @@ impl State {
 
     /// Whether another frame is needed even if nothing else happens.
     pub fn is_animating(&self) -> bool {
-        !self.ghosts.is_empty() || self.windows.values().any(|m| m.visible && m.motion.is_some())
+        !self.ghosts.is_empty()
+            || self.slide_lags()
+            || self.windows.values().any(|m| m.visible && m.motion.is_some())
     }
 
     /// Ends the animations that are over. Runs before drawing, so that the
     /// last frame shows the final state.
     pub fn settle_animations(&mut self) {
+        self.track_slide();
         let now = Instant::now();
         self.ghosts.retain(|g| g.held.is_some() || !is_over(g.start, &g.animation, now));
         self.strips.retain(|_, s| !is_over(s.start, &s.animation, now));
@@ -416,6 +431,8 @@ impl State {
         // Workspaces lie side by side and move as one, from wherever the last
         // switch or the fingers have left them. Where that puts the new one.
         let mut arriving = HashMap::new();
+        // And how they get there: on from the speed they have.
+        let mut ways = HashMap::new();
         for output in shown.keys() {
             let held = swiped.as_ref().filter(|s| s.output == *output);
             let at = held.map_or_else(|| self.strip_offset(*output), |s| s.offset);
@@ -426,13 +443,21 @@ impl State {
             }
             let from = at + dx.unwrap_or(0);
             arriving.insert(*output, from);
+            let strip = self.strips.get(output);
+            let speed = held.map_or_else(|| strip.map_or(0.0, |s| s.speed(now)), |s| s.speed);
+            let part = if from == 0 { 0.0 } else { -speed / from as f64 };
+            // The limit is for what fingers have moved, in screens per second.
+            let limit = held.and(self.settings.current.swipe_speed_limit);
+            let screens = from as f64 / widths.get(output).copied().unwrap_or(1).max(1) as f64;
+            let limit = limit.map(|most| most / screens.abs());
+            let way = style.workspace_switch.moving(part, limit);
+            ways.insert(*output, way);
             for ghost in self.ghosts.iter_mut().filter(|g| g.slides && g.output == *output) {
                 ghost.hold(now);
                 (ghost.held, ghost.to) = (None, shifted(ghost.from, -from));
-                (ghost.start, ghost.animation) = (now, style.workspace_switch);
+                (ghost.start, ghost.animation) = (now, way);
             }
-            self.strips
-                .insert(*output, Strip { from, start: now, animation: style.workspace_switch });
+            self.strips.insert(*output, Strip { from, start: now, animation: way });
         }
         let start = |from, fade, animation: Animation| {
             (!animation.duration.is_zero()).then_some(Motion {
@@ -443,13 +468,14 @@ impl State {
                 old: None,
             })
         };
+        let along = |output: OutputId| ways.get(&output).copied().unwrap_or(style.workspace_switch);
         for (id, mapped) in &mut self.windows {
             let Some(place) = placements.iter().find(|p| p.window_id == *id) else {
                 let guest = swiped.as_ref().filter(|s| s.guests.contains(id));
                 if let Some(swiped) = guest.filter(|_| !mapped.visible) {
                     // Not let in after all.
-                    let way = Some(swiped.from);
-                    self.ghosts.extend(Ghost::of(*id, mapped, now, style.workspace_switch, way));
+                    let (way, to) = (along(swiped.output), Some(swiped.from));
+                    self.ghosts.extend(Ghost::of(*id, mapped, now, way, to));
                 }
                 if !std::mem::take(&mut mapped.visible) {
                     mapped.shift = 0;
@@ -460,7 +486,7 @@ impl State {
                         && matches!(p.kind, WindowKind::Maximized | WindowKind::Fullscreen)
                 });
                 let ghost = match slide(mapped.output) {
-                    Some(dx) => Ghost::of(*id, mapped, now, style.workspace_switch, Some(-dx)),
+                    Some(dx) => Ghost::of(*id, mapped, now, along(mapped.output), Some(-dx)),
                     // Merely covered, by another tab or a zoomed window.
                     None if zoomed || self.model.tabs_of(*id).is_some() => None,
                     None => Ghost::of(*id, mapped, now, style.window_close, None),
@@ -484,7 +510,7 @@ impl State {
                 let leaving = leaving.or((shift != 0).then_some(seen));
                 mapped.motion = if slide(place.output_id).is_some() {
                     let (from, fade) = leaving.unwrap_or((expected, 1.0));
-                    start(from, fade, style.workspace_switch)
+                    start(from, fade, along(place.output_id))
                 } else if place.kind == WindowKind::Floating {
                     let (from, fade) = leaving.unwrap_or((small(to), 0.0));
                     start(from, fade, style.window_open)
@@ -503,7 +529,7 @@ impl State {
                     motion.old = old;
                 }
             } else if shift != 0 {
-                mapped.motion = start(seen.0, seen.1, style.workspace_switch);
+                mapped.motion = start(seen.0, seen.1, along(place.output_id));
             }
         }
     }

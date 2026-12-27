@@ -157,7 +157,7 @@ answered, and events wait until it is unlocked.
 | `mode_changed` | `mode`, null for the normal one |
 | `night_light_changed` | `night_light`: `on`, `mode`, `temperature` |
 | `config_changed` | `config`: `path` and `error` |
-| `swipe` | `phase`, `fingers`, `direction`, `progress`, and `meant` at the end |
+| `swipe` | `phase`, `fingers`, `direction`, `progress`, `meant` and `speed` at the end |
 
 `seq` rises by one per event; the first follows the `seq` of the reply. Events
 describe settled states, so several quick changes may arrive as one. A change
@@ -174,9 +174,13 @@ new snapshot.
   Going back lowers it. `direction` is `up` or `down`, and may change where
   `progress` is 0.
 - `end` when the fingers let go. `meant` tells whether the action runs, which
-  it does right after.
+  it does right after. `speed` is how fast `progress` rose at that moment, per
+  second, for an animation to go on from; negative on the way back.
 - `cancel` when it came to nothing, such as when the session locks. `meant` is
   false.
+
+`speed_limit` is the one in the configuration, or null. laikawm does not apply it
+to `progress`; whoever shows that may.
 
 Every `begin` is followed by one `end` or `cancel`. If `direction` is still null
 then, the swipe went a way that is not followed, and `meant` says nothing about

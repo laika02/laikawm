@@ -157,7 +157,7 @@ fn effects_and_hooks() {
     assert!(config.blur.enabled && config.blur.passes == 3 && config.blur.contrast == 1.0);
     let animations = config.animations;
     assert_eq!(animations.window_open.duration.as_millis(), 120);
-    assert_eq!(animations.window_open.curve, Curve([0.2, 0.8, 0.2, 1.0]));
+    assert_eq!(animations.window_open.curve, Curve::Bezier([0.2, 0.8, 0.2, 1.0]));
     assert_eq!(animations.workspace_switch.curve, Curve::LINEAR);
     assert!(!animations.workspace_switch.duration.is_zero(), "keeps its default");
     assert_eq!(config.night_light.schedule, Some((21 * 60 + 30, 6 * 60)));
@@ -186,6 +186,9 @@ fn effects_and_hooks() {
         ("layer-rule { blur #true; }", "needs a 'match'"),
         ("animations { window-open { curve 2 0 1 1; }; }", "x1 y1 x2 y2"),
         ("animations { window-open { curve \"bouncy\"; }; }", "ease-out"),
+        ("animations { window-open { spring 0.8; }; }", "damping (0.2-1)"),
+        ("animations { window-open { spring 1.5 800; }; }", "damping (0.2-1)"),
+        ("animations { window-open { spring 1 800; duration-ms 9; }; }", "without 'duration-ms'"),
         ("night-light { from \"20:00\"; }", "both 'from' and 'to'"),
         ("night-light { from \"24:00\"; to \"7:00\"; }", "21:30"),
         ("hook event=\"nothing\" { exec \"a\"; }", "window-opened"),
@@ -209,6 +212,39 @@ fn optional_includes_may_be_missing() {
     fs::write(dir.0.join("theme.kdl"), "layout { nope 3; }").unwrap();
     assert!(dir.load(text).is_err(), "mistakes still count");
     assert!(dir.load("include \"theme.kdl\" maybe=#true").is_err());
+}
+
+#[test]
+fn swipes_have_a_distance() {
+    let dir = Dir::new("distance");
+    assert_eq!(dir.load("").unwrap().workspace_distance, 350.0);
+    let text = "gestures { workspace-distance 500; swipe-left fingers=3 { workspace-next; }; }";
+    assert_eq!(dir.load(text).unwrap().workspace_distance, 500.0);
+    assert!(dir.load("gestures { workspace-distance 5; }").is_err());
+    let limit = |text: &str| dir.load(text).map(|c| c.swipe_speed_limit);
+    assert_eq!(limit("").unwrap(), None);
+    assert_eq!(limit("gestures { speed-limit 5; }").unwrap(), Some(5.0));
+    assert_eq!(limit("gestures { speed-limit 7.5; }").unwrap(), Some(7.5));
+    assert_eq!(limit("gestures { speed-limit 0; }").unwrap(), None);
+    assert!(limit("gestures { speed-limit -1; }").is_err());
+    assert!(limit("gestures { speed-limit \"fast\"; }").is_err());
+}
+
+#[test]
+fn springs_replace_curves_and_the_other_way_around() {
+    let dir = Dir::new("springs");
+    let animations = |text: &str| dir.load(text).unwrap().animations;
+    assert_eq!(animations("").workspace_switch.curve, Curve::SWIFT);
+    let open = animations("animations { window-open { spring 1 400; }; }").window_open;
+    assert_eq!(open, Animation::spring(1.0, 400.0));
+    // Set in one file, and changed in a later one.
+    let spring = "animations { workspace-switch { spring 1 400; }; }\n";
+    let timed =
+        animations(&format!("{spring}animations {{ workspace-switch {{ duration-ms 90; }}; }}"))
+            .workspace_switch;
+    assert_eq!((timed.duration.as_millis(), timed.curve), (90, Curve::SWIFT));
+    let off = animations("animations { workspace-switch { duration-ms 0; }; }").workspace_switch;
+    assert!(off.duration.is_zero());
 }
 
 #[test]

@@ -12,7 +12,9 @@ use std::{
 use regex::Regex;
 use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
-pub use effects::{Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode};
+pub use effects::{
+    Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode, Spring,
+};
 pub use keys::{Key, ModKey, Mods};
 
 /// The configuration used when the user has none.
@@ -172,6 +174,10 @@ pub struct Config {
     pub focus_follows_mouse: bool,
     pub focus_crosses_outputs: bool,
     pub fresh_workspace_at_end: bool,
+    /// How far fingers go to pull in a whole workspace, in the touchpad's units.
+    pub workspace_distance: f64,
+    /// How fast swipes move things at most, in whole ways per second.
+    pub swipe_speed_limit: Option<f64>,
     pub mod_key: ModKey,
     pub keyboard: Keyboard,
     pub touchpad: Pointer,

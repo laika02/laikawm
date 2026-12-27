@@ -14,6 +14,10 @@ use crate::{
     Shadow, Trigger,
 };
 
+fn number(value: &KdlValue) -> Option<f64> {
+    value.as_float().or_else(|| value.as_integer().map(|n| n as f64))
+}
+
 const MAX_INCLUDE_DEPTH: usize = 16;
 
 const NO_ANIMATION: Animation =
@@ -59,6 +63,8 @@ pub fn base() -> Config {
         focus_follows_mouse: false,
         focus_crosses_outputs: true,
         fresh_workspace_at_end: false,
+        workspace_distance: 350.0,
+        swipe_speed_limit: None,
         mod_key: ModKey::Super,
         keyboard: Keyboard {
             layout: String::new(),
@@ -399,13 +405,28 @@ impl Source<'_> {
                 "workspace-switch" => &mut animations.workspace_switch,
                 _ => return Err(self.unknown(n, "animations")),
             };
-            for n in self.block(n)? {
+            let settings = self.block(n)?;
+            for n in settings {
                 match n.name().value() {
                     "duration-ms" => {
                         let ms = self.int(n, 0, 5000)?;
                         animation.duration = std::time::Duration::from_millis(ms as u64);
+                        if matches!(animation.curve, Curve::Spring(_)) {
+                            animation.curve = Curve::SWIFT;
+                        }
                     }
-                    "curve" => animation.curve = self.curve(n)?,
+                    "curve" => {
+                        if matches!(animation.curve, Curve::Spring(_)) {
+                            animation.duration = std::time::Duration::from_millis(220);
+                        }
+                        animation.curve = self.curve(n)?;
+                    }
+                    "spring" if settings.len() > 1 => {
+                        let m = "a 'spring' takes as long as it takes, without 'duration-ms' \
+                                 or 'curve'";
+                        return Err(self.error(n, m));
+                    }
+                    "spring" => *animation = self.spring(n)?,
                     other => return Err(self.error(n, format!("unknown setting '{other}'"))),
                 }
             }
@@ -413,8 +434,21 @@ impl Source<'_> {
         Ok(())
     }
 
+    fn spring(&self, node: &KdlNode) -> Result<Animation> {
+        let numbers: Vec<_> = self.args(node)?.into_iter().filter_map(number).collect();
+        match numbers[..] {
+            [damping, stiffness]
+                if (0.2..=1.0).contains(&damping) && (50.0..=5000.0).contains(&stiffness) =>
+            {
+                Ok(Animation::spring(damping, stiffness))
+            }
+            _ => {
+                Err(self.error(node, "'spring' needs a damping (0.2-1) and a stiffness (50-5000)"))
+            }
+        }
+    }
+
     fn curve(&self, node: &KdlNode) -> Result<Curve> {
-        let number = |v: &KdlValue| v.as_float().or_else(|| v.as_integer().map(|n| n as f64));
         let curve = match self.args(node)?[..] {
             [name] => name.as_string().and_then(Curve::named),
             [a, b, c, d] => match [a, b, c, d].map(number) {
@@ -422,7 +456,7 @@ impl Source<'_> {
                     let time = 0.0..=1.0;
                     let sane = |y: f64| (-2.0..=3.0).contains(&y);
                     let valid = time.contains(&x1) && time.contains(&x2) && sane(y1) && sane(y2);
-                    valid.then_some(Curve([x1, y1, x2, y2]))
+                    valid.then_some(Curve::Bezier([x1, y1, x2, y2]))
                 }
                 _ => None,
             },
@@ -494,6 +528,20 @@ impl Source<'_> {
                 "swipe-right" => Direction::Right,
                 "swipe-up" => Direction::Up,
                 "swipe-down" => Direction::Down,
+                "workspace-distance" => {
+                    config.workspace_distance = self.int(n, 100, 2000)?.into();
+                    continue;
+                }
+                "speed-limit" => {
+                    let limit = match self.args(n)?[..] {
+                        [value] => number(value).filter(|l| *l == 0.0 || (1.0..=50.0).contains(l)),
+                        _ => None,
+                    };
+                    let m = "'speed-limit' needs a number from 1 to 50, or 0 for none";
+                    let limit = limit.ok_or_else(|| self.error(n, m))?;
+                    config.swipe_speed_limit = (limit > 0.0).then_some(limit);
+                    continue;
+                }
                 _ => return Err(self.unknown(n, "gestures")),
             };
             let (mut fingers, mut follow) = (None, false);

@@ -31,6 +31,12 @@
   they were started from.
 - Window contents keep still while a window changes size, rather than being
   stretched.
+- Workspaces follow the fingers evenly, however fast these are and whenever the
+  touchpad reports; `gestures { workspace-distance 350; }` says how far.
+- `gestures { speed-limit 5; }`: how fast swipes move workspaces at most.
+- Fingers that bounce back a little as they are lifted no longer undo a swipe.
+- `spring` for animations: with it, workspaces go on at the speed of the fingers
+  and swing a little.
 - Sticky windows stay above the workspaces that slide past, not below them.
 - Floating windows that insist on a size of their own, such as fixed proportions,
   no longer jump while the mouse resizes them.

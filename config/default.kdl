@@ -51,7 +51,9 @@ appearance {
 }
 
 // Curves are "linear", "ease", "ease-in", "ease-out", "ease-in-out" or the four
-// numbers of a CSS cubic-bezier().
+// numbers of a CSS cubic-bezier(). A spring, given by its damping (1 does not
+// swing) and stiffness, such as "spring 0.8 800" instead of both, goes on at the
+// speed of the fingers that let go.
 animations {
     enabled #false
     window-open { duration-ms 150; curve 0.2 0.8 0.2 1.0; }
@@ -127,6 +129,10 @@ xwayland #true
 // lid-close { exec "gtklock" "-d"; }
 
 gestures {
+    // How far fingers go to pull in a whole workspace. More is slower.
+    workspace-distance 350
+    // How fast they go at most, in workspaces per second. 0 is without limit.
+    speed-limit 0
     swipe-left fingers=3 { workspace-next; }
     swipe-right fingers=3 { workspace-previous; }
 }
