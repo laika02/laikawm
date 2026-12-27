@@ -22,8 +22,8 @@ Written, but nobody has seen it work, or only in simulation:
   backlight meanwhile, and what a crash leaves behind. Programs cannot send HDR
 
 What does work is covered by the suites in [TESTING.md](TESTING.md), or confirmed on
-one laptop: the screen shader, suspend and the lid with locking, touchpad swipes, drag and drop, and
-screen sharing in Discord, OBS and a browser. An automatic test on a second laptop
+one laptop: the screen shader, suspend and the lid with locking, touchpad swipes, drag
+and drop, and screen sharing in Discord, OBS and a browser. An automatic test on a second laptop
 drove 144 Hz and 75 Hz side by side, without late frames while cubes drawn by Intel
 and by NVIDIA were spinning. It also covered different scales, moving windows and
 workspaces across, switching displays off, and an unplugging that the driver
@@ -102,8 +102,8 @@ After fifo and commit-timing, and mostly tests at first:
 3. **What programs declare**, for SDR, by color-management. Blending, blur and
    captures must agree about it.
 4. **HDR** comes after 1.0. A trial switches one display for some seconds. Next is
-   color-management for programs that
-   send HDR, then tone mapping, screenshots, and SDR beside HDR displays.
+   color-management for programs that send HDR, then tone mapping, screenshots, and
+   SDR beside HDR displays.
 
 ## Not now
 

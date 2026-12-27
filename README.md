@@ -5,6 +5,10 @@ A tiling Wayland compositor in Rust, built on [Smithay](https://github.com/Smith
 **Early development.** It is one person's daily desktop, on one laptop with Intel
 graphics, and was tried on a second. [Much is untested elsewhere](docs/ROADMAP.md#not-tested-yet).
 
+![Tiled terminals over a night sky, with a floating picture on top](docs/screenshot.webp)
+
+The bar and the wallpaper are programs of their own, not part of laikawm.
+
 ## What is different
 
 **Tiles go where you drop them.** Drag one over another and a preview shows the
@@ -102,7 +106,7 @@ For using it: [Configuration](docs/CONFIGURATION.md) · [Session](docs/SESSION.m
 
 For working on it: [Architecture](docs/ARCHITECTURE.md) ·
 [Decisions](docs/DECISIONS.md) · [Protocols](docs/PROTOCOLS.md) ·
-[Testing](docs/TESTING.md)
+[Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 GPL-3.0-or-later, see [LICENSE](LICENSE). The `wm-ipc` crate, meant for
 programs that talk to laikawm, is MIT OR Apache-2.0.
