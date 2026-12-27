@@ -173,8 +173,8 @@ interference):
 - **CPU**, **GPU**: time per frame, average and longest. **Blur** is the part
   of the GPU time spent on live blur, without the shared blur of the wallpaper.
   Times longer than a refresh are red.
-- **late**: native frames whose preparation-to-page-flip callback took more
-  than 1.5 refresh intervals. Nested sessions do not measure this and use one
+- **late**: native frames that were on the screen more than 1.5 refresh
+  intervals after they were begun. Nested sessions do not measure this and use one
   panel for all their outputs.
 - The graph shows the CPU and GPU time of the last 120 frames. The dashed line
   is the time between two refreshes; frames above it or late are red.

@@ -42,6 +42,13 @@ pub struct Frame {
     pub waited: Option<f64>,
     /// From its beginning until it was on the screen, and whether that is late.
     pub shown: Option<(f64, bool)>,
+    /// Of the CPU time, how long the GPU was waited for before the image could
+    /// be handed to the display.
+    pub fence: Option<f64>,
+    /// From being on the screen until we heard of it.
+    pub told: Option<f64>,
+    /// The display's count of refreshes when it was shown.
+    pub vblank: Option<u32>,
     pub awaits_screen: bool,
     /// Direct scanout and hardware cursor.
     pub planes: Option<(bool, bool)>,
@@ -83,6 +90,9 @@ impl Entry {
                 "waited_ms": f.waited.map(round),
                 "shown_ms": f.shown.map(|s| round(s.0)),
                 "late": f.shown.map(|s| s.1),
+                "fence_ms": f.fence.map(round),
+                "told_ms": f.told.map(round),
+                "vblank": f.vblank,
                 "refresh_ms": round(f.refresh),
                 "direct_scanout": f.planes.map(|p| p.0),
                 "hardware_cursor": f.planes.map(|p| p.1),

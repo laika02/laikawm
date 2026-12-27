@@ -185,6 +185,8 @@ struct Track {
     asked: Option<Instant>,
     /// Direct scanout and hardware cursor, for the frame about to end.
     planes: Option<(bool, bool)>,
+    /// Milliseconds it waited for the GPU.
+    fence: Option<f64>,
     panel: Option<Panel>,
     counters: OutputCounters,
 }
@@ -343,8 +345,17 @@ impl Profiler {
         self.tracks.entry(output.to_string()).or_default().counters.failed += 1;
     }
 
-    pub fn record_planes(&mut self, output: &str, direct_scanout: bool, hardware_cursor: bool) {
+    /// How the frame gets to the display, and how long that had to wait for
+    /// the GPU.
+    pub fn record_planes(
+        &mut self,
+        output: &str,
+        direct_scanout: bool,
+        hardware_cursor: bool,
+        fence: Duration,
+    ) {
         let track = self.tracks.entry(output.to_string()).or_default();
+        track.fence = Some(ms(fence));
         track.planes = Some((direct_scanout, hardware_cursor));
         let counters = &mut track.counters;
         if direct_scanout {
@@ -423,6 +434,7 @@ impl Profiler {
                 // Only the native backend knows of planes, and tells later.
                 awaits_screen: planes.is_some(),
                 planes,
+                fence: track.fence.take(),
                 animating: self.animating,
                 updates: std::mem::take(&mut self.updates),
                 ..Frame::default()
@@ -457,22 +469,26 @@ impl Profiler {
         }
     }
 
-    pub fn shown(&mut self, output: &str) {
+    /// The frame is on the screen, since `told` ago if the display says when,
+    /// at its refresh number `vblank`.
+    pub fn shown(&mut self, output: &str, told: Option<Duration>, vblank: Option<u32>) {
         let Some(track) = self.tracks.get_mut(output) else {
             return;
         };
         let Some(start) = track.flying.take() else {
             return;
         };
-        let took = ms(start.elapsed());
+        // Hearing of it late does not make the frame late.
+        let took = ms(start.elapsed().saturating_sub(told.unwrap_or_default()));
         let late = took > LATE * track.refresh;
         if late {
             track.counters.late_total += 1;
         }
         if let Some(sample) = track.samples.back_mut() {
             sample.late = late;
-            if let Some(entry) = self.history.frame_mut(sample.entry) {
-                (entry.shown, entry.awaits_screen) = (Some((took, late)), false);
+            if let Some(frame) = self.history.frame_mut(sample.entry) {
+                (frame.shown, frame.awaits_screen) = (Some((took, late)), false);
+                (frame.told, frame.vblank) = (told.map(ms), vblank);
             }
         }
     }
@@ -762,6 +778,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frames_are_late_by_the_time_of_the_display() {
+        let mut profiler = Profiler::default();
+        let ago = |t| Instant::now().checked_sub(Duration::from_millis(t)).unwrap();
+        // Begun 40 ms ago; on the screen for 24 ms, and for 2 ms.
+        for (told, late) in [(24, false), (2, true)] {
+            let start = ago(40);
+            let frame = Frame { awaits_screen: true, ..Frame::default() };
+            let entry = profiler.history.frame(start, frame);
+            let track = profiler.tracks.entry("A".into()).or_default();
+            (track.refresh, track.flying) = (16.67, Some(start));
+            let (cpu, prepare, gpu, blur) = (1.0, 0.0, None, 0.0);
+            let sample =
+                Sample { frame: entry, entry, at: start, cpu, prepare, gpu, blur, late: false };
+            track.samples.push_back(sample);
+            profiler.shown("A", Some(Duration::from_millis(told)), Some(7));
+            let frame = profiler.history.frame_mut(entry).unwrap();
+            let (took, is_late) = frame.shown.unwrap();
+            assert_eq!((is_late, frame.vblank, frame.awaits_screen), (late, Some(7), false));
+            assert!((took - (40 - told) as f64).abs() < 5.0, "{took}");
+            assert_eq!(frame.told, Some(told as f64));
+        }
+        assert_eq!(profiler.tracks["A"].counters.late_total, 1);
+    }
+
+    #[test]
     fn numbers_and_panel() {
         let s = summary((1..=100).map(f64::from)).unwrap();
         assert_eq!((s.average, s.p50, s.p95, s.p99, s.max), (50.5, 50.0, 95.0, 99.0, 100.0));
@@ -772,7 +813,7 @@ mod tests {
         profiler.record_attempt("eDP-1");
         profiler.record_unchanged("eDP-1");
         profiler.record_attempt("eDP-1");
-        profiler.record_planes("eDP-1", true, true);
+        profiler.record_planes("eDP-1", true, true, Duration::ZERO);
         profiler.capture.requests += 2;
         profiler.capture.served_shm += 1;
         profiler.capture.unchanged += 1;

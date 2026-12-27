@@ -103,7 +103,7 @@ clock (as Python's `time.monotonic()`). Times are in milliseconds.
 
 | `event` | Also has |
 |---|---|
-| `frame` | `output`; `cpu_ms`, of it `prepare_ms` before drawing; `gpu_ms`, of it `blur_gpu_ms`; `waited_ms`, from the first request for it to its beginning; `shown_ms`, from its beginning until it was on the screen; `late`; `refresh_ms`; `direct_scanout`; `hardware_cursor`; `animating`; `updates`, how often each program (`app_id`, or the namespace of a bar and the like) has changed something visible since the frame before |
+| `frame` | `output`; `cpu_ms`, of it `prepare_ms` before drawing; `gpu_ms`, of it `blur_gpu_ms`; `waited_ms`, from the first request for it to its beginning; `fence_ms`, how much of `cpu_ms` was spent waiting for the GPU because the display could not; `shown_ms`, from its beginning until it was on the screen, by the display's own clock if it has one; `late`; `told_ms`, from then until laikawm heard of it, which is long when something held it up; `vblank`, the display's count of refreshes, so that gaps show; `refresh_ms`; `direct_scanout`; `hardware_cursor`; `animating`; `updates`, how often each program (`app_id`, or the namespace of a bar and the like) has changed something visible since the frame before |
 | `unchanged`, `failed` | `output`, `took_ms`: something asked for a frame, but nothing was shown |
 | `commands` | `commands` as in `layout.batch`, `took_ms` without the drawing |
 | `window-opened`, `window-closed` | `window_id`, `app_id`, `took_ms` |
@@ -111,7 +111,7 @@ clock (as Python's `time.monotonic()`). Times are in milliseconds.
 | `wallpaper-uploaded`, `screen-captured` | `took_ms`; only if longer than half a millisecond |
 
 What is unknown is null: `gpu_ms` without `GL_EXT_disjoint_timer_query`, and in a
-nested session `shown_ms`, `late` and the planes. An entry appears once its
+nested session `fence_ms`, `shown_ms`, `late`, `told_ms`, `vblank` and the planes. An entry appears once its
 frame is complete, or after a second. Ids start again when the profiler does.
 With several outputs, `updates` go to whichever is drawn first.
 

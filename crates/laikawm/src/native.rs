@@ -678,10 +678,13 @@ impl State {
         let direct_scanout = matches!(frame.primary_element, PrimaryPlaneElement::Element(_));
         let hardware_cursor = frame.cursor_element.is_some();
         // Displays that take no fence must not see a half-finished image.
+        let mut fence = Duration::ZERO;
         if frame.needs_sync()
             && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
         {
+            let began = std::time::Instant::now();
             let _ = element.sync.wait();
+            fence = began.elapsed();
         }
         let (unchanged, states) = (frame.is_empty, frame.states);
         if unchanged {
@@ -726,7 +729,7 @@ impl State {
             let millihertz = mode_of(monitor.mode).refresh.max(1000);
             let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
             let name = monitor.name.clone();
-            profiler.record_planes(&name, direct_scanout, hardware_cursor);
+            profiler.record_planes(&name, direct_scanout, hardware_cursor, fence);
             profiler.end(self.backend.renderer(), &name, refresh);
         }
         self.send_frames(id);
@@ -736,6 +739,12 @@ impl State {
     /// The hardware now shows the frame queued last.
     fn page_flipped(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
         let now = self.clock.now();
+        // When the display showed it, if it says so on our clock.
+        let time = metadata.as_ref().and_then(|m| match m.time {
+            DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
+            _ => None,
+        });
+        let sequence = metadata.map(|m| m.sequence);
         let Some(native) = self.backend.native() else {
             return;
         };
@@ -746,17 +755,13 @@ impl State {
         let locked = std::mem::take(&mut monitor.flipping_locked);
         match monitor.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
-                let time = metadata.as_ref().and_then(|m| match m.time {
-                    DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
-                    _ => None,
-                });
                 let flags = match time {
                     Some(_) => Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
                     None => Kind::Vsync,
                 };
                 let mode = mode_of(monitor.mode);
                 let refresh = Duration::from_secs_f64(1000.0 / mode.refresh.max(1000) as f64);
-                let sequence = metadata.map_or(0, |m| m.sequence as u64);
+                let sequence = sequence.unwrap_or(0).into();
                 let time = time.map_or(now, Into::into);
                 feedback.presented(time, Refresh::fixed(refresh), sequence, flags);
             }
@@ -765,7 +770,8 @@ impl State {
         }
         let name = monitor.name.clone();
         if let Some(profiler) = &mut self.profiler {
-            profiler.shown(&name);
+            let told = time.map(|t| Duration::from(now).saturating_sub(t));
+            profiler.shown(&name, told, sequence);
         }
         if locked
             && let Some(id) = self.screens.iter().find(|s| s.output.name() == name).map(|s| s.id)

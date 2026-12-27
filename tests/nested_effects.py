@@ -399,7 +399,8 @@ def history(t):
     assert any(f["waited_ms"] for f in frames)
     assert not frames[-1]["animating"], "resizing with keys does not"
     # A nested session never learns when a frame is on the screen.
-    assert all(f["late"] is None and f["shown_ms"] is None for f in frames)
+    native = ("late", "shown_ms", "fence_ms", "told_ms", "vblank")
+    assert all(f[key] is None for f in frames for key in native)
     assert all(0 <= time.monotonic() * 1e3 - e["at_ms"] < 60000 for e in entries)
 
     # Animations are off in the harness unless asked for.

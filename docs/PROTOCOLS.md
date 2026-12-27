@@ -28,6 +28,9 @@
 | wlr-gamma-control | Exercised with gammastep, without real gamma tables |
 | linux-drm-syncobj | Native backend only; untested |
 
+Presentation feedback and the [profiler](IPC.md#profiler) use the display's own
+time of each flip when it gives one on the monotonic clock.
+
 ## Smithay coverage at the pinned revision
 
 Available but unused: background-effect.
