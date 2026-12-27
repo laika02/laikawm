@@ -159,6 +159,8 @@ binds {
     Mod+Q { window-close; }
     Mod+Shift+E { quit; }
     Mod+Shift+R { reload-config; }
+    // Virtual machines may ask for all shortcuts; this one gets them back.
+    Mod+Escape { shortcuts-inhibit-toggle; }
 
     Mod+H { focus "left"; }
     Mod+J { focus "down"; }

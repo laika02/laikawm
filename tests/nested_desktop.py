@@ -11,7 +11,8 @@ import signal
 import subprocess
 import sys
 
-from harness import FOCUSED, VirtualInput, main, rect_of, step, wait
+from clients import Grabber
+from harness import BTN_LEFT, FOCUSED, KEY, VirtualInput, center, main, rect_of, step, wait
 
 BACKGROUND = (0x14, 0x17, 0x1C)
 LOCK = (0x11, 0x66, 0x33)
@@ -23,6 +24,7 @@ binds {
     Mod+Q { quit confirm=#true; }
     Mod+1 { workspace 1; }
     Mod+2 { workspace 2; }
+    Mod+Tab { shortcuts-inhibit-toggle; }
     Mod+O { exec-sh "echo \\"$MARK $XDG_CURRENT_DESKTOP\\" >$HOME/env"; }
 }
 environment { MARK "it's here"; }
@@ -159,12 +161,66 @@ def lock(t):
     step("unlocking brings back windows and keyboard")
 
 
+def shortcuts(t):
+    here = lambda: next(o["workspace"] for o in t.state()["outputs"])
+    start, count = here(), len(t.windows())
+    other = 2 if start == 1 else 1
+    vm = Grabber(t.runtime / t.inner_env["WAYLAND_DISPLAY"])
+    wait("its window", lambda: len(t.windows()) == count + 1)
+    ident = t.focused()
+
+    def switches():
+        """Whether a shortcut is ours; if so, comes back."""
+        t.user.press("alt", str(other))
+        ours = KEY[str(other)] not in vm.pressed()
+        assert (here() == other) == ours, (here(), ours)
+        t.ctl("workspace", start)
+        t.ctl("focus-window", ident)
+        return ours
+
+    assert switches()
+    vm.grab()
+    assert vm.active and not switches()
+    step("a window that asks for the shortcuts gets them")
+
+    before = rect_of(t.window(ident))
+    x, y = center(t.window(ident))
+    t.user.hold("alt")
+    t.user.move(x, y)
+    t.user.button(BTN_LEFT, 1)
+    t.user.glide((x, y), (x - 300, y))
+    t.user.button(BTN_LEFT, 0)
+    t.user.release("alt")
+    assert rect_of(t.window(ident)) == before
+    step("and dragging with Mod held")
+
+    t.user.press("alt", "tab")
+    vm.sync()
+    assert vm.active is False and switches()
+    t.user.press("alt", "tab")
+    vm.sync()
+    assert vm.active and not switches()
+    step("one shortcut takes them back, and gives them again")
+
+    t.ctl("focus-window", next(w["id"] for w in t.windows() if w["id"] != ident))
+    t.user.press("alt", str(other))
+    wait("another window has the focus", lambda: here() == other)
+    t.ctl("workspace", start)
+    t.ctl("focus-window", ident)
+    vm.let_go()
+    assert switches()
+    vm.sock.close()
+    wait("gone", lambda: len(t.windows()) == count)
+    step("they are ours for other windows, and once it lets go")
+
+
 def scenario(t):
     looks(t)
     capture(t)
     clipboard(t)
     virtual_keyboard(t)
     workspace_buttons(t)
+    shortcuts(t)
     lock(t)
     prompt(t)
 

@@ -36,6 +36,8 @@ pub enum Action {
     ScreenShader(Switch),
     /// Shows or hides the panel.
     Profiler(Switch),
+    /// Whether the focused window gets the keys that are bound here, if it asked to.
+    ToggleShortcutsInhibit,
     Quit {
         /// Ask on screen first.
         confirm: bool,

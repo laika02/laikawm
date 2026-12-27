@@ -22,6 +22,7 @@
 | virtual-keyboard | Exercised |
 | X11 | Exercised through xwayland-satellite |
 | ext-foreign-toplevel-list, xdg-activation, ext-idle-notify, idle-inhibit | Advertised; untested |
+| keyboard-shortcuts-inhibit | Exercised, and tried with QEMU |
 | pointer-constraints, relative-pointer, pointer-gestures | Advertised; need the native backend, untested |
 | input-method, text-input, security-context | Advertised; untested |
 | presentation-time, single-pixel-buffer, alpha-modifier, content-type | Advertised; not separately verified |

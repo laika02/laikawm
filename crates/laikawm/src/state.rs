@@ -60,6 +60,7 @@ use smithay::{
         image_capture_source::{OutputCaptureSourceState, ToplevelCaptureSourceState},
         image_copy_capture::ImageCopyCaptureState,
         input_method::InputMethodManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
@@ -352,6 +353,7 @@ pub struct State {
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    pub shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub session_lock_state: SessionLockManagerState,
@@ -429,6 +431,7 @@ impl State {
         let clock = Clock::<Monotonic>::new();
         PresentationState::new::<State>(&dh, clock.id() as u32);
         let primary_selection_state = PrimarySelectionState::new::<State>(&dh);
+        let shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(&dh);
         let syncobj_state = backend.native().map(|native| native.drm_fd()).and_then(|fd| {
             supports_syncobj_eventfd(&fd).then(|| DrmSyncobjState::new::<State>(&dh, fd))
         });
@@ -560,6 +563,7 @@ impl State {
             seat_state,
             data_device_state: DataDeviceState::new::<State>(&dh),
             primary_selection_state,
+            shortcuts_inhibit_state,
             popups: PopupManager::default(),
             seat,
             display_handle: dh,

@@ -146,6 +146,40 @@ class Painter(Client):
             self.until(lambda: self.done > before)
 
 
+class Grabber(Painter):
+    """A window that asks for the shortcuts, like a virtual machine."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.active, self.keys = None, []
+        self.seat = self.bind("wl_seat", 5)
+        self.send(self.seat, 1, struct.pack("I", self.new(self.on_keyboard)))
+        self.manager = self.bind("zwp_keyboard_shortcuts_inhibit_manager_v1", 1)
+
+    def on_keyboard(self, event, body):
+        if event == 3:
+            _, _, key, pressed = struct.unpack("IIII", body)
+            self.keys += [key] if pressed else []
+
+    def on_inhibitor(self, event, body):
+        self.active = event == 0
+
+    def grab(self):
+        self.inhibitor = self.new(self.on_inhibitor)
+        self.send(self.manager, 1, struct.pack("III", self.inhibitor, self.surface, self.seat))
+        self.sync()
+
+    def let_go(self):
+        self.send(self.inhibitor, 0)
+        self.sync()
+
+    def pressed(self):
+        """The keys since the last time."""
+        self.sync()
+        keys, self.keys = self.keys, []
+        return keys
+
+
 class Recorder(Client):
     """Copies an output into shared memory again and again, in one session."""
 
