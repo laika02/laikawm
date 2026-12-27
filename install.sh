@@ -31,8 +31,9 @@ mesa
 pkgconf
 seatd
 wayland'
-useful='alacritty: the terminal that Super+Enter opens, unless $TERMINAL names another
-xwayland-satellite: for X11 programs, such as Steam
+session_needed='alacritty
+ttf-dejavu'
+useful='xwayland-satellite: for X11 programs, such as Steam
 xdg-desktop-portal-wlr: for screen sharing
 xdg-desktop-portal-gtk: for file dialogs of some programs
 gtklock: a screen lock; others work, too'
@@ -87,8 +88,12 @@ rust_is_new_enough() {
 
 # Leaves the packages to install in $missing.
 check() {
+    packages=$needed
+    if [ -z "$destdir" ]; then
+        packages="$packages $session_needed"
+    fi
     # pacman names those that are missing, and fails if there are any.
-    missing=$(pacman -T $needed) || :
+    missing=$(pacman -T $packages) || :
     if command -v cargo >/dev/null; then
         rust_is_new_enough || fail "$(cargo --version) is too old: 1.$oldest_rust or later is needed"
     else
@@ -99,7 +104,7 @@ check() {
     if [ -n "$missing" ]; then
         say "Missing: $missing"
     else
-        say "Everything needed to build is there."
+        say "Everything needed is installed."
     fi
     [ -z "$destdir" ] || return 0
 

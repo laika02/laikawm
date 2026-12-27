@@ -76,6 +76,10 @@ On Arch Linux and distributions based on it, as yourself:
 ./install.sh            # builds, shows what goes where, and asks
 ```
 
+The installer includes Alacritty and DejaVu fonts so Super+Enter can open a
+terminal on a fresh system. Set `TERMINAL` in your session environment to use a
+different terminal with the default binding.
+
 `--uninstall` takes it off again. Elsewhere, install Rust 1.95+, a C compiler,
 pkg-config, Mesa (EGL/GLES, GBM), libdrm, libinput, libseat, libudev,
 libdisplay-info, libxkbcommon and wayland, then `cargo build --release --locked`.
