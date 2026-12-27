@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     mem::MaybeUninit,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rustix::fs::inotify;
@@ -14,6 +14,7 @@ use smithay::{
     input::keyboard::XkbConfig,
     reexports::calloop::{
         Interest, Mode, PostAction, RegistrationToken,
+        channel::{Event, channel},
         generic::Generic,
         timer::{TimeoutAction, Timer},
     },
@@ -37,6 +38,9 @@ pub struct Settings {
     pub binds: HashMap<Option<String>, Binds>,
     watch: Option<RegistrationToken>,
     reload_pending: bool,
+    /// Counts readings of the file, for one that takes long not to win over a
+    /// later one.
+    readings: u64,
 }
 
 fn load(path: Option<&Path>) -> Result<Config, String> {
@@ -81,6 +85,7 @@ impl Settings {
             binds: HashMap::new(),
             watch: None,
             reload_pending: false,
+            readings: 0,
         };
         settings.resolve_binds();
         settings
@@ -103,7 +108,39 @@ impl State {
     /// wrong, nothing does.
     pub fn reload_config(&mut self) -> Result<(), String> {
         let began = self.stopwatch();
-        let result = load(self.settings.path.as_deref()).and_then(|config| {
+        self.settings.readings += 1;
+        let read = load(self.settings.path.as_deref());
+        self.apply_config(read, began)
+    }
+
+    /// The same, but reads it in the background: that takes long enough to miss
+    /// a refresh.
+    fn reload_config_soon(&mut self) {
+        self.settings.readings += 1;
+        let (reading, path) = (self.settings.readings, self.settings.path.clone());
+        let (tell, told) = channel();
+        let source = self.loop_handle.insert_source(told, move |event, _, state| {
+            if let Event::Msg(read) = event
+                && state.settings.readings == reading
+            {
+                let began = state.stopwatch();
+                // Reported in the log and over IPC by apply_config itself.
+                let _ = state.apply_config(read, began);
+            }
+        });
+        let read = move || drop(tell.send(load(path.as_deref())));
+        let thread = std::thread::Builder::new().name("config".into());
+        if source.is_err() || thread.spawn(read).is_err() {
+            let _ = self.reload_config();
+        }
+    }
+
+    fn apply_config(
+        &mut self,
+        read: Result<Config, String>,
+        began: Option<Instant>,
+    ) -> Result<(), String> {
+        let result = read.and_then(|config| {
             let new = &config.keyboard;
             if let Some(keyboard) = self.seat.get_keyboard()
                 && *new != self.settings.current.keyboard
@@ -221,8 +258,7 @@ impl State {
         let timer = Timer::from_duration(SETTLE);
         let armed = self.loop_handle.insert_source(timer, |_, _, state| {
             state.settings.reload_pending = false;
-            // Reported in the log and over IPC by reload_config itself.
-            let _ = state.reload_config();
+            state.reload_config_soon();
             TimeoutAction::Drop
         });
         self.settings.reload_pending = armed.is_ok();

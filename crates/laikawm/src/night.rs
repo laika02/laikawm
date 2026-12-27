@@ -1,7 +1,7 @@
 //! Night light: warmer colors by way of the display's gamma tables, and
 //! wlr-gamma-control, for programs such as gammastep that do the same.
 
-use std::{fs::File, io::Read, time::Duration};
+use std::{collections::HashMap, fs::File, io::Read, time::Duration};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use smithay::{
@@ -46,6 +46,8 @@ pub struct Night {
     clients: Vec<Holder>,
     /// The tables of the displays may be out of date.
     pub dirty: bool,
+    /// The table each display was given last. Giving it one waits for a refresh.
+    given: HashMap<String, Vec<u16>>,
     ticking: bool,
 }
 
@@ -87,6 +89,14 @@ fn table(kelvin: i32, size: u32) -> Vec<u16> {
     let ramp =
         |level: f64| (0..size).map(move |i| (i as f64 / last * level * 65535.0).round() as u16);
     white(kelvin).into_iter().flat_map(ramp).collect()
+}
+
+impl Night {
+    /// Displays may not have the tables any more that they were given.
+    pub fn forget_given(&mut self) {
+        self.given.clear();
+        self.dirty = true;
+    }
 }
 
 impl State {
@@ -171,6 +181,7 @@ impl State {
             return;
         }
         self.night.dirty = false;
+        self.night.given.clear();
         let names: Vec<_> = self.screens.iter().map(|s| s.output.name()).collect();
         for name in names {
             if let Some(size) = self.gamma_size(&name)
@@ -202,11 +213,17 @@ impl State {
             // Programs that ask for it have precedence.
             let own = self.night.clients.iter().find(|c| c.output == name);
             let table = own.and_then(|c| c.table.clone()).unwrap_or_else(|| table(kelvin, size));
-            if let Some(native) = self.backend.native()
-                && let Err(e) = native.set_gamma(&name, &table)
-            {
-                tracing::debug!("setting the gamma of {name}: {e}");
-                failed = true;
+            let Some(native) = self.backend.native() else { continue };
+            if self.night.given.get(&name) == Some(&table) {
+                continue;
+            }
+            match native.set_gamma(&name, &table) {
+                Ok(()) => drop(self.night.given.insert(name, table)),
+                Err(e) => {
+                    tracing::debug!("setting the gamma of {name}: {e}");
+                    self.night.given.remove(&name);
+                    failed = true;
+                }
             }
         }
         if failed {

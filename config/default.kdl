@@ -275,6 +275,10 @@ mode "tabs" {
 // Shows how long frames take, in a corner of each screen.
 profiler off
 
+// Start the next frame early if the GPU is too slow for the display. Smoother
+// then, but what you see is up to a frame older.
+draw-ahead #false
+
 // Programs to run on events; docs/CONFIGURATION.md lists them.
 // hook event="output-connected" { exec "my-monitor-script"; }
 

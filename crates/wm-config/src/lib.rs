@@ -194,6 +194,8 @@ pub struct Config {
     pub cursor_size: Option<u32>,
     /// Added to the environment of programs laikawm starts.
     pub environment: Vec<(String, String)>,
+    /// Draw frames before the last is on the screen if the GPU falls behind.
+    pub draw_ahead: bool,
     /// Run xwayland-satellite when an X11 program connects.
     pub xwayland: bool,
     pub startup: Vec<Vec<String>>,

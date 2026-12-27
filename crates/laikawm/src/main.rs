@@ -9,6 +9,7 @@ mod config;
 mod cursor;
 mod drag;
 mod effects;
+mod flights;
 mod handlers;
 mod hardware;
 mod hdr;

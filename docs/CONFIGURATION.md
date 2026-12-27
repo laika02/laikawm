@@ -77,6 +77,10 @@ At the top level there are also:
 - `spawn-sh-at-startup "command line"`: run by `sh`.
 - `profiler on`: see above.
 - `xwayland #false`: do not offer X11.
+- `draw-ahead #true`: when the GPU needs longer than a refresh for a frame, begin the
+  next before that one is on the screen. This keeps the GPU busy, so that it draws all
+  the frames it can and has reason to raise its clock. What is shown is up to a frame
+  older then. As long as the GPU is fast enough, nothing changes. Off by default.
 - `lid-close { ... }` and `lid-open { ... }`: actions, as in a binding.
 
 ## Blur

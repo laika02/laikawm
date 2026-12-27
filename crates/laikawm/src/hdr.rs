@@ -282,7 +282,7 @@ impl State {
         {
             tracing::warn!("back to 8 bits a color: {e:#}");
         }
-        self.night.dirty = true;
+        self.night.forget_given();
         self.queue_redraw();
     }
 }

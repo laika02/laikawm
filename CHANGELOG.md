@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changing the configuration file, as themes do, no longer causes a hitch. The file is read
+  in the background, and screens keep their buffers and color tables.
+- `draw-ahead #true` begins the next frame early while the GPU is too slow for the display.
+- With several displays, the one with the highest refresh rate is drawn first. It used to
+  miss its moment when all had to be drawn at once, as after switching workspaces.
 - Recording the screen, as with OBS, no longer holds everything up until the GPU has
   drawn the picture.
 - Virtual machines and remote desktops can get the keys that are bound here.

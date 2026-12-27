@@ -206,7 +206,7 @@ impl State {
             match &result {
                 Ok(true) => {
                     let refresh = Duration::from_micros(16_667);
-                    profiler.end(self.backend.renderer(), name, refresh);
+                    profiler.end(self.backend.renderer(), name, refresh, false);
                 }
                 Ok(false) => profiler.record_unchanged(name),
                 Err(_) => profiler.record_failed(name),

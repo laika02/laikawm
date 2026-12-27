@@ -3,7 +3,11 @@
 //! One GPU drives everything. Each output has its own redraw cycle, paced by
 //! its page flips; an output nothing changes on is left alone.
 
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use smithay::{
@@ -26,6 +30,7 @@ use smithay::{
             Color32F,
             element::{RenderElement, RenderElementStates},
             gles::GlesRenderer,
+            sync::SyncPoint,
         },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
@@ -51,6 +56,7 @@ use wm_config::{OutputConfig, Pointer};
 use wm_core::OutputId;
 
 use crate::{
+    flights::{Flight, Flights},
     outputs::{Identity, Screen},
     render::OutputElement,
     state::State,
@@ -80,6 +86,9 @@ pub struct Native {
     scanner: DrmScanner,
     /// Whether our virtual terminal is the one in front.
     active: bool,
+    /// Whether the background differs by nothing anyone could see. A different
+    /// one is what makes Smithay draw everything again.
+    nudged: bool,
     pub powered: bool,
 }
 
@@ -91,14 +100,16 @@ struct Monitor {
     drm: DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
     /// Something changed since the last frame.
     wanted: bool,
-    /// A frame is on its way to the screen.
-    flipping: bool,
-    /// Since when.
-    queued: std::time::Instant,
-    /// That frame shows the lock screen and nothing else.
-    flipping_locked: bool,
+    /// Frames on their way to the screen.
+    flights: Flights,
     /// A timer will answer frame callbacks, as no page flip is going to.
     pacing: bool,
+}
+
+/// The same color in any format, but not equal.
+fn nudge(color: Color32F) -> Color32F {
+    let [r, g, b, a] = color.components();
+    Color32F::new(r, g, if b > 0.5 { b - 1e-6 } else { b + 1e-6 }, a)
 }
 
 /// What came of drawing a frame.
@@ -109,9 +120,16 @@ struct Rendered {
     hardware_cursor: bool,
     /// How long the GPU was waited for.
     fence: Duration,
+    /// Reached when the GPU is done.
+    drawn: SyncPoint,
 }
 
 impl Monitor {
+    /// The time between two refreshes.
+    fn refresh(&self) -> Duration {
+        Duration::from_secs_f64(1000.0 / mode_of(self.mode).refresh.max(1000) as f64)
+    }
+
     fn render<E: RenderElement<GlesRenderer>>(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -131,12 +149,16 @@ impl Monitor {
         if frame.needs_sync()
             && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
         {
-            let began = std::time::Instant::now();
+            let began = Instant::now();
             let _ = element.sync.wait();
             fence = began.elapsed();
         }
+        let drawn = match &frame.primary_element {
+            PrimaryPlaneElement::Swapchain(element) => element.sync.clone(),
+            PrimaryPlaneElement::Element(_) => SyncPoint::signaled(),
+        };
         let (unchanged, states) = (frame.is_empty, frame.states);
-        Ok(Rendered { unchanged, states, direct_scanout, hardware_cursor, fence })
+        Ok(Rendered { unchanged, states, direct_scanout, hardware_cursor, fence, drawn })
     }
 }
 
@@ -207,6 +229,7 @@ pub fn init(handle: &LoopHandle<'static, State>) -> Result<Native> {
         manager,
         scanner: DrmScanner::new(),
         powered: true,
+        nudged: false,
     })
 }
 
@@ -263,7 +286,7 @@ impl Native {
             .iter()
             .filter(|screen| {
                 let name = screen.output.name();
-                self.monitors.values().any(|m| m.name == name && m.flipping && m.wanted)
+                self.monitors.values().any(|m| m.name == name && m.flights.any() && m.wanted)
             })
             .map(|screen| screen.id)
             .collect()
@@ -277,8 +300,9 @@ impl Native {
 
     /// Draws everything again, whether it seems to have changed or not.
     pub fn redraw_fully(&mut self) {
+        // New buffers would do it too, but take several milliseconds each.
+        self.nudged = !self.nudged;
         for monitor in self.monitors.values_mut() {
-            monitor.drm.reset_buffers();
             monitor.wanted = true;
         }
     }
@@ -539,7 +563,7 @@ impl State {
             }
         }
         self.outputs_changed();
-        self.night.dirty = true;
+        self.night.forget_given();
         self.queue_redraw();
     }
 
@@ -586,9 +610,7 @@ impl State {
                 mode,
                 drm,
                 wanted: true,
-                flipping: false,
-                queued: std::time::Instant::now(),
-                flipping_locked: false,
+                flights: Flights::default(),
                 pacing: false,
             };
             native.monitors.insert(crtc, monitor);
@@ -666,7 +688,7 @@ impl State {
         native.powered = true;
         for monitor in native.monitors.values_mut() {
             // Whatever was under way will never be reported as done.
-            monitor.flipping = false;
+            monitor.flights.clear();
             monitor.wanted = true;
         }
         self.activity();
@@ -684,11 +706,11 @@ impl State {
             return;
         };
         native.powered = on;
-        self.night.dirty = true;
+        self.night.forget_given();
         for monitor in native.monitors.values_mut() {
             monitor.wanted = true;
             // A frame dropped by switching off is never reported as shown.
-            monitor.flipping = false;
+            monitor.flights.clear();
             if !on && let Err(e) = monitor.drm.with_compositor(|c| c.clear()) {
                 tracing::warn!("switching {} off: {e}", monitor.name);
             }
@@ -698,20 +720,23 @@ impl State {
     /// Draws every output that needs it and is ready for it. Runs after each
     /// batch of events, so that one frame shows all of their effects.
     pub fn draw_monitors(&mut self) {
+        let (ahead, now) = (self.draws_ahead(), Instant::now());
         let Some(native) = self.backend.native().filter(|n| n.is_showing()) else {
             return;
         };
-        let due: Vec<_> = native
+        let mut due: Vec<_> = native
             .monitors
             .iter()
-            .filter(|(_, m)| m.wanted && !m.flipping)
-            .map(|(crtc, m)| (*crtc, m.name.clone()))
+            .filter(|(_, m)| m.wanted && m.flights.may_draw(ahead, m.refresh(), now))
+            .map(|(crtc, m)| (*crtc, m.name.clone(), mode_of(m.mode).refresh))
             .collect();
         if due.is_empty() {
             return;
         }
+        // The fastest has the least time, and drawing the others takes some of it.
+        due.sort_by_key(|(.., refresh)| std::cmp::Reverse(*refresh));
         self.settle_animations();
-        for (crtc, name) in due {
+        for (crtc, name, _) in due {
             let index = self.screens.iter().position(|s| s.output.name() == name);
             if let Some(index) = index
                 && let Err(e) = self.draw_monitor(crtc, index)
@@ -733,6 +758,12 @@ impl State {
         }
     }
 
+    /// Whether frames may be drawn before the last one is on the screen. While HDR
+    /// is tried out, what is shown when must be certain.
+    fn draws_ahead(&self) -> bool {
+        self.settings.current.draw_ahead && !self.hdr_is_on()
+    }
+
     fn retry_later(&mut self) {
         let timer = Timer::from_duration(RETRY);
         let armed = self.loop_handle.insert_source(timer, |_, _, state| {
@@ -745,6 +776,7 @@ impl State {
     }
 
     fn draw_monitor(&mut self, crtc: crtc::Handle, index: usize) -> Result<()> {
+        let (began, draws_ahead) = (Instant::now(), self.draws_ahead());
         let animating = self.is_animating();
         if let Some(profiler) = &mut self.profiler {
             profiler.record_attempt(&self.screens[index].output.name());
@@ -768,6 +800,7 @@ impl State {
         let Some(native) = self.backend.native() else {
             return Ok(());
         };
+        let background = if native.nudged { nudge(background) } else { background };
         let Some(monitor) = native.monitors.get_mut(&crtc) else {
             return Ok(());
         };
@@ -781,7 +814,7 @@ impl State {
             }
             None => monitor.render(renderer, &elements, background)?,
         };
-        let Rendered { unchanged, states, direct_scanout, hardware_cursor, fence } = frame;
+        let Rendered { unchanged, states, direct_scanout, hardware_cursor, fence, drawn } = frame;
         if unchanged {
             if let Some(profiler) = &mut self.profiler {
                 profiler.record_unchanged(&monitor.name);
@@ -789,9 +822,7 @@ impl State {
             // Nothing will be flipped, so nothing paces us: answer frame
             // callbacks one refresh later, or clients would spin.
             if !std::mem::replace(&mut monitor.pacing, true) {
-                let refresh = Duration::from_secs_f64(
-                    1000.0 / mode_of(monitor.mode).refresh.max(1000) as f64,
-                );
+                let refresh = monitor.refresh();
                 let timer = Timer::from_duration(refresh);
                 let armed = self.loop_handle.insert_source(timer, move |_, _, state| {
                     if let Some(native) = state.backend.native()
@@ -820,14 +851,22 @@ impl State {
             return Ok(());
         };
         monitor.drm.queue_frame(Some(feedback)).map_err(|e| anyhow!("page flip: {e}"))?;
-        (monitor.flipping, monitor.flipping_locked) = (true, locked);
-        monitor.queued = std::time::Instant::now();
+        let ahead = monitor.flights.any();
+        let refresh = monitor.refresh();
+        if draws_ahead && !drawn.is_reached() {
+            // Looks again whether to draw ahead: that happens after all events.
+            let left = refresh.saturating_sub(began.elapsed());
+            let timer = Timer::from_duration(left);
+            let armed = self.loop_handle.insert_source(timer, |_, _, _| TimeoutAction::Drop);
+            if let Err(e) = armed {
+                tracing::warn!("cannot watch how long a frame takes: {e}");
+            }
+        }
+        monitor.flights.add(Flight { began, queued: Instant::now(), drawn, locked });
         if let Some(profiler) = &mut self.profiler {
-            let millihertz = mode_of(monitor.mode).refresh.max(1000);
-            let refresh = Duration::from_secs_f64(1000.0 / millihertz as f64);
             let name = monitor.name.clone();
             profiler.record_planes(&name, direct_scanout, hardware_cursor, fence);
-            profiler.end(self.backend.renderer(), &name, refresh);
+            profiler.end(self.backend.renderer(), &name, refresh, ahead);
         }
         self.send_frames(id);
         Ok(())
@@ -848,23 +887,29 @@ impl State {
         let Some(monitor) = native.monitors.get_mut(&crtc) else {
             return;
         };
-        monitor.flipping = false;
-        let locked = std::mem::take(&mut monitor.flipping_locked);
-        let took = monitor.queued.elapsed();
+        let landed = monitor.flights.landed(Instant::now());
+        let locked = landed.as_ref().is_some_and(|f| f.locked);
+        let took = landed.map_or(Duration::ZERO, |f| f.queued.elapsed());
         match monitor.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
                 let flags = match time {
                     Some(_) => Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
                     None => Kind::Vsync,
                 };
-                let mode = mode_of(monitor.mode);
-                let refresh = Duration::from_secs_f64(1000.0 / mode.refresh.max(1000) as f64);
+                let refresh = monitor.refresh();
                 let sequence = sequence.unwrap_or(0).into();
                 let time = time.map_or(now, Into::into);
                 feedback.presented(time, Refresh::fixed(refresh), sequence, flags);
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!("finishing a frame on {}: {e}", monitor.name),
+            Err(e) => {
+                tracing::warn!("finishing a frame on {}: {e}", monitor.name);
+                // The one drawn ahead was refused. What it changed is missing in
+                // all buffers.
+                monitor.flights.clear();
+                monitor.drm.with_compositor(|c| c.reset_buffer_ages());
+                monitor.wanted = true;
+            }
         }
         let name = monitor.name.clone();
         self.shader_shown(took);
@@ -896,6 +941,24 @@ impl Identity {
             make: self.make,
             model: self.model,
             serial_number: self.serial,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nudge_is_noticed_but_not_seen() {
+        for most in [255.0_f32, 1023.0] {
+            for value in 0..=most as u32 {
+                let color = Color32F::new(0.25, 0.5, value as f32 / most, 1.0);
+                let nudged = nudge(color);
+                assert_ne!(nudged, color);
+                assert_eq!((nudged.b() * most).round() as u32, value);
+                assert!((0.0..=1.0).contains(&nudged.b()));
+            }
         }
     }
 }

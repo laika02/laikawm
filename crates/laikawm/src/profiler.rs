@@ -213,7 +213,7 @@ struct Track {
     /// Milliseconds between refreshes.
     refresh: f64,
     /// Started, but not on the screen yet.
-    flying: Option<Instant>,
+    flying: VecDeque<Flying>,
     /// When the next frame was first asked for.
     asked: Option<Instant>,
     /// Direct scanout and hardware cursor, for the frame about to end.
@@ -224,6 +224,15 @@ struct Track {
     vblank: Option<Instant>,
     panel: Option<Panel>,
     counters: OutputCounters,
+}
+
+struct Flying {
+    start: Instant,
+    /// Its number, and its id in the history.
+    frame: u64,
+    entry: u64,
+    /// Begun before the one ahead of it was on the screen.
+    ahead: bool,
 }
 
 struct Panel {
@@ -497,9 +506,15 @@ impl Profiler {
         self.prepared = Some(Instant::now());
     }
 
-    /// The frame is on its way. Only the native backend learns when it is
-    /// `shown`.
-    pub fn end(&mut self, renderer: &mut GlesRenderer, output: &str, refresh: Duration) {
+    /// The frame is on its way, perhaps `ahead`: with another before it. Only
+    /// the native backend learns when it is `shown`.
+    pub fn end(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &str,
+        refresh: Duration,
+        ahead: bool,
+    ) {
         let Some(start) = self.start.take() else {
             return;
         };
@@ -507,7 +522,6 @@ impl Profiler {
         track.refresh = refresh.as_secs_f64() * 1e3;
         track.count += 1;
         track.counters.presented += 1;
-        track.flying = Some(start);
         let frame = track.count;
         let since = |end: Instant| (end - start).as_secs_f64() * 1e3;
         let (cpu, prepare) = (since(Instant::now()), self.prepared.take().map_or(0.0, since));
@@ -531,11 +545,17 @@ impl Profiler {
                 awaits_screen: planes.is_some(),
                 planes,
                 fence: track.fence.take(),
+                ahead,
                 animating: self.animating,
                 updates: std::mem::take(&mut self.updates),
                 ..Frame::default()
             },
         );
+        if !ahead {
+            // Others there have been will not be shown any more.
+            track.flying.clear();
+        }
+        track.flying.push_back(Flying { start, frame, entry, ahead });
         if track.samples.len() == KEPT {
             track.samples.pop_front();
         }
@@ -574,22 +594,26 @@ impl Profiler {
         let Some(track) = self.tracks.get_mut(output) else {
             return;
         };
-        let Some(start) = track.flying.take() else {
+        let Some(Flying { start, frame, entry, ahead }) = track.flying.pop_front() else {
             return;
         };
         // Hearing of it late does not make the frame late.
         let took = ms(start.elapsed().saturating_sub(told.unwrap_or_default()));
-        let late = took > LATE * track.refresh;
+        // What was drawn ahead had to wait for the one before it.
+        let turn = track.vblank.filter(|_| ahead);
+        let turn = turn.map_or(0.0, |at| ms(at.saturating_duration_since(start)));
+        let late = took - turn > LATE * track.refresh;
         track.vblank = Some(start + Duration::from_secs_f64(took / 1e3));
         if late {
             track.counters.late_total += 1;
         }
-        if let Some(sample) = track.samples.back_mut() {
+        if let Some(sample) = track.samples.iter_mut().rev().find(|s| s.frame == frame) {
             sample.late = late;
-            if let Some(frame) = self.history.frame_mut(sample.entry) {
-                (frame.shown, frame.awaits_screen) = (Some((took, late)), false);
-                (frame.told, frame.vblank) = (told.map(ms), vblank);
-            }
+        }
+        if let Some(frame) = self.history.frame_mut(entry) {
+            (frame.shown, frame.awaits_screen) = (Some((took, late)), false);
+            (frame.told, frame.vblank) = (told.map(ms), vblank);
+            frame.turn = ahead.then_some(turn);
         }
     }
 
@@ -900,7 +924,8 @@ mod tests {
             let frame = Frame { awaits_screen: true, ..Frame::default() };
             let entry = profiler.history.frame(start, frame);
             let track = profiler.tracks.entry("A".into()).or_default();
-            (track.refresh, track.flying) = (16.67, Some(start));
+            track.refresh = 16.67;
+            track.flying = [Flying { start, frame: entry, entry, ahead: false }].into();
             let (cpu, prepare, gpu, blur) = (1.0, 0.0, None, 0.0);
             let sample =
                 Sample { frame: entry, entry, at: start, cpu, prepare, gpu, blur, late: false };
@@ -913,6 +938,31 @@ mod tests {
             assert_eq!(frame.told, Some(told as f64));
         }
         assert_eq!(profiler.tracks["A"].counters.late_total, 1);
+    }
+
+    #[test]
+    fn frames_drawn_ahead_are_late_only_after_their_turn() {
+        let mut profiler = Profiler::default();
+        let ago = |t| Instant::now().checked_sub(Duration::from_millis(t)).unwrap();
+        // Begun at 0 and 17, shown at 34 and at 50 or 67 ms, that is, 80 ago.
+        for (second, late) in [(50, false), (67, true)] {
+            let track = profiler.tracks.entry("A".into()).or_default();
+            track.refresh = 16.67;
+            let mut entries = Vec::new();
+            for (at, ahead) in [(0, false), (17, true)] {
+                let start = ago(80 - at);
+                let frame = Frame { ahead, refresh: 16.67, ..Frame::default() };
+                let entry = profiler.history.frame(start, frame);
+                track.flying.push_back(Flying { start, frame: entry, entry, ahead });
+                entries.push(entry);
+            }
+            profiler.shown("A", Some(Duration::from_millis(80 - 34)), None);
+            profiler.shown("A", Some(Duration::from_millis(80 - second)), None);
+            assert!(profiler.history.frame_mut(entries[0]).unwrap().shown.unwrap().1);
+            let frame = profiler.history.frame_mut(entries[1]).unwrap();
+            assert_eq!(frame.shown.unwrap().1, late);
+            assert!((frame.turn.unwrap() - 17.0).abs() < 5.0);
+        }
     }
 
     #[test]

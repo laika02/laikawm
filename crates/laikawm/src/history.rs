@@ -68,14 +68,21 @@ pub struct Frame {
     pub awaits_screen: bool,
     /// Direct scanout and hardware cursor.
     pub planes: Option<(bool, bool)>,
+    /// It was begun while another was on its way to the screen.
+    pub ahead: bool,
+    /// Then from its beginning until that one was there.
+    pub turn: Option<f64>,
     pub animating: bool,
     /// Who has changed something visible since the frame before, how often.
     pub updates: Vec<(String, u32)>,
 }
 
 impl Frame {
-    /// How long it had until the next refresh.
+    /// How long it had until the next refresh that could show it.
     fn deadline(&self) -> Option<f64> {
+        if self.ahead {
+            return self.turn.map(|turn| turn + self.refresh);
+        }
         self.phase.map(|phase| self.refresh - phase)
     }
 
@@ -171,6 +178,7 @@ impl Entry {
                 "refresh_ms": round(f.refresh),
                 "direct_scanout": f.planes.map(|p| p.0),
                 "hardware_cursor": f.planes.map(|p| p.1),
+                "ahead": f.ahead,
                 "animating": f.animating,
                 "updates": f.updates.iter().cloned().collect::<BTreeMap<_, _>>(),
             }),
@@ -290,6 +298,7 @@ mod tests {
         assert_eq!(odd(|f| f.gpu = None), Some("unknown"));
         assert_eq!(odd(|f| f.shown = Some((12.0, false))), None);
         assert_eq!(odd(|f| f.shown = None), None);
+        assert_eq!(odd(|f| (f.ahead, f.turn) = (true, Some(2.0))), Some("display"));
         // Waiting for the GPU is not work of the CPU.
         assert_eq!(odd(|f| (f.cpu, f.fence) = (14.0, Some(13.0))), Some("gpu-clock"));
 

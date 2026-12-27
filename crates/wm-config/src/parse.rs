@@ -86,6 +86,7 @@ pub fn base() -> Config {
         cursor_theme: None,
         cursor_size: None,
         environment: Vec::new(),
+        draw_ahead: false,
         xwayland: true,
         startup: Vec::new(),
         binds: HashMap::new(),
@@ -923,6 +924,7 @@ impl Source<'_> {
                     }
                 }
                 "environment" => self.environment(config, node)?,
+                "draw-ahead" => config.draw_ahead = self.boolean(node)?,
                 "xwayland" => config.xwayland = self.boolean(node)?,
                 "gestures" => self.gestures(config, node)?,
                 "lid-close" => self.trigger(config, node, Trigger::LidClose)?,

@@ -10,6 +10,7 @@ Written, but nobody has seen it work, or only in simulation:
 
 - pulling the cable of a display, and closing the lid with one attached
 - AMD, displays wired to NVIDIA, distributions with systemd
+- `draw-ahead` at 120 Hz and above, where it matters most; it works at 60 Hz
 - variable refresh rate, pointer locking, power use
 - sharing single windows rather than screens
 - input methods, activation, idle protocols, sandboxed programs
@@ -37,7 +38,7 @@ pretended.
 |---|---|---|
 | External displays | tests | Pulling the cable, lid closed, suspend with one attached, dragging across |
 | Two GPUs | tests | A game drawn by a second GPU |
-| Late frame after a pause | S | Switching workspaces at 144 Hz beside a slower display is on time. The slower one is drawn first now |
+| Late frame after a pause | tests | Switching workspaces at 144 Hz beside a slower display is on time. The fastest is drawn first now, which has yet to be tried there |
 | Error on quitting | S | Displays are left as they were found; restoring them failed with two attached |
 | Daily use | time | Two weeks without a crash or a lost window |
 | Other machines | tests | A session on AMD, and one with systemd |

@@ -263,6 +263,14 @@ fn springs_replace_curves_and_the_other_way_around() {
 }
 
 #[test]
+fn nothing_is_drawn_ahead_unless_asked_for() {
+    let dir = Dir::new("ahead");
+    assert!(!dir.load("").unwrap().draw_ahead);
+    assert!(dir.load("draw-ahead #true").unwrap().draw_ahead);
+    assert!(dir.load("draw-ahead 2").is_err());
+}
+
+#[test]
 fn fresh_workspaces_are_off_unless_asked_for() {
     let dir = Dir::new("fresh");
     assert!(!dir.load("").unwrap().fresh_workspace_at_end);
