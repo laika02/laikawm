@@ -84,6 +84,15 @@ struct PowerParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HdrParams {
+    /// 0 ends it before its time.
+    seconds: Option<u64>,
+    white: Option<f64>,
+    picture: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ShaderParams {
     /// None ends it before its time.
     path: Option<std::path::PathBuf>,
@@ -402,6 +411,21 @@ impl State {
                     values: params.values.into_iter().collect(),
                 };
                 self.try_shader(&wanted, time).map_err(|e| RpcError::failed(format!("{e:#}")))?;
+                Ok(json!({ "outcome": "changed" }))
+            }
+            "hdr.get" => Ok(self.hdr_report()),
+            "hdr.try" => {
+                let params: HdrParams = serde_json::from_value(params)
+                    .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                let seconds = params.seconds.unwrap_or(15);
+                if seconds == 0 {
+                    self.end_trial();
+                    return Ok(json!({ "outcome": "changed" }));
+                }
+                let time = std::time::Duration::from_secs(seconds.min(600));
+                let white = params.white.unwrap_or(200.0).clamp(50.0, 1000.0);
+                self.try_hdr(time, white, params.picture.unwrap_or(true))
+                    .map_err(|e| RpcError::failed(format!("{e:#}")))?;
                 Ok(json!({ "outcome": "changed" }))
             }
             "profiler.get" => {

@@ -341,8 +341,21 @@ impl State {
         }
     }
 
+    /// The same with a shader of our own.
+    pub fn show_through(&mut self, source: &str, wanted: &Wanted, time: Duration) -> Result<()> {
+        self.set_source(with_values(source, &wanted.values)?, wanted, Some(time))
+    }
+
     fn set_shader(&mut self, wanted: &Wanted, time: Option<Duration>) -> Result<()> {
-        let source = read(wanted)?;
+        self.set_source(read(wanted)?, wanted, time)
+    }
+
+    fn set_source(
+        &mut self,
+        source: String,
+        wanted: &Wanted,
+        time: Option<Duration>,
+    ) -> Result<()> {
         // Only those that look at the clock need be drawn all the time.
         let rate = if source.contains("uniform float time;") { wanted.fps } else { 0.0 };
         if let Some(shader) = &mut self.screen_shader
@@ -418,6 +431,7 @@ impl State {
             unmark();
             self.events_dirty = true;
             self.queue_redraw();
+            self.end_hdr();
         }
     }
 
@@ -441,6 +455,7 @@ impl State {
         if shader.strikes >= STRIKES {
             self.give_up_shader(format!("it was far too slow, {} ms a frame", took.as_millis()));
         }
+        self.hdr_shown();
     }
 
     /// Draws a scene to be shown through the shader, and what to show instead

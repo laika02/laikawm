@@ -54,6 +54,8 @@ no reply. Batches are refused. A request over 64 KiB closes the connection.
 | `night_light.set` | `mode`: `on`, `off`, `auto`, `toggle`; `temperature` (optional) | `night-light MODE` |
 | `screen_shader.set` | `mode`: `on`, `off`, `toggle` | `screen-shader MODE` |
 | `screen_shader.try` | `path`, null to end it; optional `seconds` (20), `fps`, `plane`, `values`: a shader for a while, whatever is configured | |
+| `hdr.try` | optional `seconds` (15, 0 to end it), `white` (200, cd/m² of the desktop's white), `picture` (true): a trial of HDR on the only display | |
+| `hdr.get` | none: whether it is on, and what came of the last trial | |
 | `profiler.show` | `mode`: `on`, `off`, `toggle` | `profiler MODE` |
 | `outputs.power` | `on` | `outputs on`, `outputs off` |
 | `workspace.move_to_output` | `direction` | `workspace-to-output DIR` |

@@ -307,6 +307,7 @@ pub struct State {
     /// One over everything, if it is on.
     pub screen_shader: Option<crate::shader::ScreenShader>,
     pub shading: crate::shader::Shading,
+    pub hdr: crate::hdr::Hdr,
     /// Whether to show its panel, if set by hand.
     pub profiler_forced: Option<bool>,
     pub cursors: Cursors,
@@ -492,6 +493,7 @@ impl State {
             shaders,
             screen_shader: None,
             shading: Default::default(),
+            hdr: Default::default(),
             profiler_forced: None,
             cursors,
             cursor: CursorImageStatus::default_named(),

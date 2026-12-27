@@ -10,6 +10,7 @@ mod cursor;
 mod drag;
 mod effects;
 mod handlers;
+mod hdr;
 mod history;
 mod hooks;
 mod input;

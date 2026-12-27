@@ -59,6 +59,8 @@ use crate::{
 /// 10-bit formats would leave client buffers of the common 8-bit formats
 /// ineligible for direct scanout.
 const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+const DEEP_FORMATS: [Fourcc; 4] =
+    [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010, Fourcc::Argb2101010, Fourcc::Abgr2101010];
 /// Pause before trying again after the hardware refused a frame.
 const RETRY: Duration = Duration::from_millis(100);
 
@@ -322,6 +324,40 @@ impl Native {
         self.drm_fd().set_gamma(crtc, red, green, blue)
     }
 
+    /// The display, its connector and pipe, if there is just one.
+    pub fn only_display(&self) -> Result<(DrmDeviceFd, connector::Handle, crtc::Handle)> {
+        let mut all = self.monitors.iter();
+        let (Some((crtc, monitor)), None) = (all.next(), all.next()) else {
+            bail!("only with a single display");
+        };
+        if !self.manager.device().is_atomic() {
+            bail!("the driver is too old");
+        }
+        Ok((self.drm_fd(), monitor.connector, *crtc))
+    }
+
+    /// Draws a display's frames with 10 bits a color, or with 8 as usual.
+    pub fn deep_color(&mut self, crtc: crtc::Handle, deep: bool) -> Result<String> {
+        let codes: &[Fourcc] = if deep { &DEEP_FORMATS } else { &COLOR_FORMATS };
+        let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
+        let allocator = self.manager.allocator().clone();
+        let monitor = self.monitors.get(&crtc).context("no such display")?;
+        let mut why = anyhow!("the GPU cannot draw in such a format");
+        for code in codes {
+            let modifiers: Vec<_> =
+                formats.iter().filter(|f| f.code == *code).map(|f| f.modifier).collect();
+            if modifiers.is_empty() {
+                continue;
+            }
+            let allocator = allocator.clone();
+            match monitor.drm.with_compositor(|c| c.set_format(allocator, *code, modifiers)) {
+                Ok(()) => return Ok(code.to_string()),
+                Err(e) => why = anyhow!("{code}: {e}"),
+            }
+        }
+        Err(why)
+    }
+
     fn monitor_named(&mut self, name: &str) -> Option<&mut Monitor> {
         self.monitors.values_mut().find(|m| m.name == name)
     }
@@ -462,6 +498,12 @@ impl State {
             })
             .map(|(crtc, m)| (*crtc, m.name.clone()))
             .collect();
+        // Switching to HDR itself is announced like a change of displays.
+        let as_before = stale.is_empty()
+            && wanted.iter().all(|w| native.monitors.get(&w.2).is_some_and(|m| m.mode == w.5));
+        if !as_before && self.hdr_is_on() {
+            self.end_trial();
+        }
         for (crtc, name) in stale {
             if let Some(native) = self.backend.native() {
                 native.monitors.remove(&crtc);
@@ -550,6 +592,7 @@ impl State {
                 pacing: false,
             };
             native.monitors.insert(crtc, monitor);
+            crate::hdr::clean(&native.drm_fd(), info.handle());
         }
         let Some(monitor) = native.monitors.get_mut(&crtc) else {
             return Ok(());
@@ -596,6 +639,9 @@ impl State {
     /// Another virtual terminal comes to the front.
     fn session_paused(&mut self) {
         tracing::info!("session paused");
+        if self.hdr_is_on() {
+            self.end_trial();
+        }
         // Releases will go to whoever has the keyboard then.
         self.release_input();
         if let Some(native) = self.backend.native() {
@@ -630,6 +676,10 @@ impl State {
 
     /// Switches all displays on or off, keeping everything else as it is.
     pub fn power_outputs(&mut self, on: bool) {
+        // Any input asks for them to be on.
+        if !on && self.hdr_is_on() {
+            self.end_trial();
+        }
         let Some(native) = self.backend.native().filter(|n| n.powered != on && n.active) else {
             return;
         };
@@ -700,6 +750,10 @@ impl State {
             profiler.record_attempt(&self.screens[index].output.name());
             profiler.begin(self.backend.renderer(), animating);
         }
+        if self.hdr_is_on() && self.lock.is_active() {
+            // The lock is not shown through the shader that converts.
+            self.end_trial();
+        }
         let mut elements = self.output_elements(index, (0, 0).into(), true);
         let shaded = match self.screen_shader {
             Some(_) => self.shade(index, (0, 0).into(), &mut elements),
@@ -757,6 +811,7 @@ impl State {
             }
             return Ok(());
         }
+        self.hdr_drawn();
         let feedback = self.presentation_feedback(index, &states);
         let Some(native) = self.backend.native() else {
             return Ok(());
