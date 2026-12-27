@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `install.sh` builds, installs and removes laikawm on Arch-based distributions.
 - Nested compositor with dwindle tiling, workspaces and key bindings.
 - Mouse placement with preview, floating windows and dialogs, maximize,
   fullscreen.

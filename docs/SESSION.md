@@ -1,6 +1,6 @@
 # Running as a session
 
-**New, and run on one laptop so far.** Keep another way in, such as SSH, for the
+**New, and run on two laptops so far.** Keep another way in, such as SSH, for the
 first start.
 
 ## Starting
@@ -22,7 +22,7 @@ PipeWire, should be started with a guard: `pgrep -x pipewire || pipewire`.
 
 `dist/laikawm.desktop` is an entry for display managers
 (`/usr/share/wayland-sessions`), and `dist/laikawm-portals.conf` tells
-xdg-desktop-portal what to use for screen sharing. Nothing installs them.
+xdg-desktop-portal what to use for screen sharing. `install.sh` installs both.
 
 ## If something goes wrong
 

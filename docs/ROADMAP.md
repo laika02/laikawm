@@ -8,8 +8,8 @@ that the pinned Smithay (`907cdaa`) has what it takes.
 
 Written, but nobody has seen it work, or only in simulation:
 
-- external displays: plugging in, unplugging, different scales, switching them off
-- AMD, displays wired to NVIDIA, distributions with systemd, more than 60 Hz
+- pulling the cable of a display, and closing the lid with one attached
+- AMD, displays wired to NVIDIA, distributions with systemd
 - variable refresh rate, pointer locking, power use
 - sharing single windows rather than screens, recording into dmabufs
 - input methods, activation, idle protocols, sandboxed programs
@@ -19,14 +19,20 @@ Written, but nobody has seen it work, or only in simulation:
 
 What does work is covered by the suites in [TESTING.md](TESTING.md), or confirmed on
 one laptop: suspend and the lid with locking, touchpad swipes, drag and drop, and
-screen sharing in Discord, OBS and a browser.
+screen sharing in Discord, OBS and a browser. An automatic test on a second laptop
+drove 144 Hz and 75 Hz side by side, without late frames while cubes drawn by Intel
+and by NVIDIA were spinning. It also covered different scales, moving windows and
+workspaces across, switching displays off, and an unplugging that the driver
+pretended.
 
 ## Before a public alpha
 
 | | Size | Done when |
 |---|---|---|
-| External displays | tests | Plugging in, unplugging, other scale, lid closed, and suspend with one attached |
-| Two GPUs | tests | A session at 144 Hz beside 75 Hz, and a game drawn by a second GPU |
+| External displays | tests | Pulling the cable, lid closed, suspend with one attached, dragging across |
+| Two GPUs | tests | A game drawn by a second GPU |
+| Late frame after a pause | S | Switching workspaces at 144 Hz beside a slower display is on time. The slower one is drawn first now |
+| Error on quitting | S | Displays are left as they were found; restoring them failed with two attached |
 | Daily use | time | Two weeks without a crash or a lost window |
 | Other machines | tests | A session on AMD, and one with systemd |
 | Review of security | M | Locking (also new outputs and crashes while locked), who may use capture, input and clipboard protocols, the IPC socket, files sent by clients |
