@@ -24,6 +24,10 @@ use smithay::{
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::{InputMethodHandler, PopupSurface},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor,
+        },
         pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint},
         security_context::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
@@ -189,6 +193,17 @@ impl XdgActivationHandler for State {
             self.urgent.insert(id);
             self.sync();
         }
+    }
+}
+
+impl KeyboardShortcutsInhibitHandler for State {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.shortcuts_inhibit_state
+    }
+
+    /// It only counts while the window has the focus, and there is a way out.
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        inhibitor.activate();
     }
 }
 

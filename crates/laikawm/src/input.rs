@@ -26,7 +26,10 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, SERIAL_COUNTER},
-    wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
+    wayland::{
+        keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat},
+        pointer_constraints::{PointerConstraint, with_pointer_constraint},
+    },
 };
 use wm_config::{Action, Bind, Key, Mods, Trigger};
 use wm_core::{Command, WindowId};
@@ -90,14 +93,29 @@ impl State {
         Mods { primary: false, shift, ctrl, alt, logo }.normalized(self.settings.mod_key())
     }
 
+    /// What the focused window holds to get our shortcuts, such as a virtual machine.
+    fn shortcuts_inhibitor(&self) -> Option<KeyboardShortcutsInhibitor> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.seat.keyboard_shortcuts_inhibitor_for_surface(&focus)
+    }
+
+    fn toggle_shortcuts_inhibit(&mut self) {
+        match self.shortcuts_inhibitor() {
+            Some(inhibitor) if inhibitor.is_active() => inhibitor.inactivate(),
+            Some(inhibitor) => inhibitor.activate(),
+            None => {}
+        }
+    }
+
     /// Whether `Mod` is held, alone among the non-Shift modifiers.
     fn only_mod_held(&self) -> bool {
         let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
         self.mods(&mods) == Mods { primary: true, ..Mods::default() }
     }
 
-    /// Looks up a key press. `key` is the unshifted symbol.
-    fn press(&self, key: Keysym, mods: &ModifiersState) -> Option<Press> {
+    /// Looks up a key press. `key` is the unshifted symbol, and `inhibited` says that
+    /// the focused window gets the shortcuts.
+    fn press(&self, key: Keysym, mods: &ModifiersState, inhibited: bool) -> Option<Press> {
         if self.lock.is_active() {
             let key = Key { mods: self.mods(mods), sym: key.raw() };
             let bind = self.settings.binds.get(&None)?.get(&key)?;
@@ -113,7 +131,13 @@ impl State {
         let mods = self.mods(mods);
         let sym = key.raw();
         let binds = self.settings.binds.get(&self.mode)?;
-        if let Some(bind) = binds.get(&Key { mods, sym }) {
+        let bind = binds.get(&Key { mods, sym });
+        if inhibited && self.mode.is_none() {
+            // There must be a way out.
+            let out = |bind: &&Bind| bind.actions.contains(&Action::ToggleShortcutsInhibit);
+            return bind.filter(out).map(|bind| Press::Bind(bind.clone()));
+        }
+        if let Some(bind) = bind {
             return Some(Press::Bind(bind.clone()));
         }
         if self.mode.is_none() || is_modifier(key) {
@@ -148,6 +172,7 @@ impl State {
             Action::PowerOutputs(on) => self.power_outputs(on),
             Action::NightLight(mode) => self.set_night_light(mode, None),
             Action::Profiler(switch) => self.switch_profiler(switch),
+            Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
             // The log and the state say so if it does not work.
             Action::ScreenShader(switch) => drop(self.switch_shader(switch)),
             Action::Quit { confirm: false } => self.quit(),
@@ -368,6 +393,8 @@ impl State {
                 self.stop_repeat();
             }
         }
+        // Asked here, as the keyboard is locked in the callback.
+        let inhibited = self.shortcuts_inhibitor().is_some_and(|i| i.is_active());
         let serial = SERIAL_COUNTER.next_serial();
         let press =
             keyboard.input(self, code, key_state, serial, event.time(), |state, mods, handle| {
@@ -388,7 +415,7 @@ impl State {
                     return FilterResult::Intercept(Press::Terminal((actual - first + 1) as i32));
                 }
                 let key = handle.raw_latin_sym_or_raw_current_sym();
-                match key.and_then(|key| state.press(key, mods)) {
+                match key.and_then(|key| state.press(key, mods, inhibited)) {
                     Some(press) => {
                         state.swallowed_keys.push(code);
                         FilterResult::Intercept(press)
@@ -614,7 +641,8 @@ impl State {
             && let Some(window_id) = self.window_at(pointer.current_location())
         {
             self.command(Command::Focus { window_id: self.tab_at(window_id).unwrap_or(window_id) });
-            if self.only_mod_held() && matches!(button, BTN_LEFT | BTN_RIGHT) {
+            let inhibited = self.shortcuts_inhibitor().is_some_and(|i| i.is_active());
+            if !inhibited && self.only_mod_held() && matches!(button, BTN_LEFT | BTN_RIGHT) {
                 if button == BTN_LEFT {
                     self.start_move(window_id, button, false);
                 } else {

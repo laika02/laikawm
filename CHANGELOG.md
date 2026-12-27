@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Virtual machines and remote desktops can get the keys that are bound here.
+  `shortcuts-inhibit-toggle`, by default Mod+Escape, takes them back.
 - `install.sh` builds, installs and removes laikawm on Arch-based distributions.
 - Nested compositor with dwindle tiling, workspaces and key bindings.
 - Mouse placement with preview, floating windows and dialogs, maximize,

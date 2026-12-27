@@ -294,6 +294,7 @@ The modifier is Alt when nested, because the host usually keeps Super;
 | ... with Shift / Ctrl | Send the window / the workspace there |
 | Ctrl+Alt+F1..F12 | Switch virtual terminal (text console only) |
 | Mod+Shift+R | Reload the configuration |
+| Mod+Escape | Take the shortcuts back from a virtual machine, or return them |
 | Mod+Shift+E | Quit |
 
 Mod+left drag moves a window. Over another tile, its outer parts insert
@@ -324,6 +325,11 @@ unbound keys do nothing, and `Mod` may still be held from entering it.
 `repeat=#true` repeats while held; `when-locked=#true` also works while the
 session is locked.
 
+Virtual machines and remote desktops may ask for all keys, as QEMU does once it has
+grabbed the keyboard. While such a window has the focus, no binding works except the
+one with `shortcuts-inhibit-toggle`, and Mod with the mouse is the window's, too.
+Have one bound: bindings are not merged with the default ones.
+
 | Action | Argument |
 |---|---|
 | `focus`, `move`, `swap` | `"left"`, `"right"`, `"up"`, `"down"`. In the `manual` layout, `move` follows Sway |
@@ -347,6 +353,7 @@ session is locked.
 | `exec-sh` | a command line for `sh` |
 | `enter-mode`, `exit-mode` | mode name; none |
 | `reload-config` | |
+| `shortcuts-inhibit-toggle` | Takes the shortcuts back from a window that asked for them, or gives them to it again |
 | `quit` | `confirm=#true` asks on screen first: Enter quits, any other key or a click cancels |
 
 ## Window rules

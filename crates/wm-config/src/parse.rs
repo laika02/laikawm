@@ -336,6 +336,9 @@ impl Source<'_> {
             "enter-mode" => Action::EnterMode(self.string(node)?.to_string()),
             "exit-mode" => self.none(node).map(|()| Action::ExitMode)?,
             "window-close" => self.none(node).map(|()| Action::CloseWindow)?,
+            "shortcuts-inhibit-toggle" => {
+                self.none(node).map(|()| Action::ToggleShortcutsInhibit)?
+            }
             "reload-config" => self.none(node).map(|()| Action::ReloadConfig)?,
             "quit" => match node.entries() {
                 [e] if e.name().is_some_and(|n| n.value() == "confirm") => {
