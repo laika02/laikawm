@@ -185,6 +185,7 @@ answered, and events wait until it is unlocked.
 | `mode_changed` | `mode`, null for the normal one |
 | `night_light_changed` | `night_light`: `on`, `mode`, `temperature` |
 | `screen_shader_changed` | `screen_shader`: `on`, and `error` if it is not as wanted |
+| `materials_changed` | `materials`: those in use by name, each `null` or why it does not work |
 | `config_changed` | `config`: `path` and `error` |
 | `swipe` | `phase`, `fingers`, `direction`, `progress`, `meant` and `speed` at the end |
 

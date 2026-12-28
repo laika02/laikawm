@@ -31,6 +31,7 @@ use crate::{
     animation::{Drawn, Piece},
     blur::{Backdrop, BackdropPicture, DirectWallpaper, Live},
     effects::{Content, FILL, Picture, Styled, texture_size},
+    material::Worn,
     profiler::Colors,
     state::{State, content_in, tab_rects_in, toplevel_surface},
     wallpaper::{WallpaperElement, wallpaper_element},
@@ -188,11 +189,31 @@ impl State {
         let blur = Some(style.blur).filter(|b| b.enabled).zip(shaders);
         let version = self.blur_version;
         let probe = self.profiler.as_ref().and_then(|p| p.probe());
-        let live = |id: Id, rect: Rectangle<i32, Physical>, radius: f32, alpha: f32| {
+        let materials = &self.materials;
+        let wear = |name: &Option<String>, focused: bool| {
+            blur.and_then(|_| materials.wear(name.as_deref(), scale.x, focused))
+        };
+        let live = |id: &Id,
+                    rect: Rectangle<i32, Physical>,
+                    radius: f32,
+                    alpha: f32,
+                    material: Option<Worn>| {
             let (blur, shaders) = blur?;
-            let (shaders, commit) = (shaders.clone(), version);
+            let shaders = shaders.clone();
+            let commit = material.as_ref().and_then(|m| m.ticks).unwrap_or(version);
+            let id = id.namespaced(Worn::namespace(material.as_ref()));
             let probe = probe.clone();
-            Some(Element::from(Live { id, commit, shaders, blur, rect, radius, alpha, probe }))
+            Some(Element::from(Live {
+                id,
+                commit,
+                shaders,
+                blur,
+                rect,
+                radius,
+                alpha,
+                material,
+                probe,
+            }))
         };
         let mut overlay = Vec::new();
         for layer in above.iter().flat_map(|l| map.layers_on(*l).rev()) {
@@ -203,10 +224,11 @@ impl State {
             overlay.extend(layer.render_elements::<Element>(renderer, at, scale, 1.0));
             let look = style.layer_look(layer.namespace());
             if look.blur {
-                let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
+                let id = Id::from_wayland_resource(layer.wl_surface());
                 let size = geometry.size.to_physical_precise_round(scale);
                 let radius = (look.corner_radius as f64 * scale.x) as f32;
-                overlay.extend(live(id, Rectangle::new(at, size), radius, 1.0));
+                let material = wear(&look.material, false);
+                overlay.extend(live(&id, Rectangle::new(at, size), radius, 1.0, material));
             }
         }
         let mut underlay = Vec::new();
@@ -245,10 +267,11 @@ impl State {
             }
             let look = style.layer_look(layer.namespace());
             if look.blur {
-                let id = Id::from_wayland_resource(layer.wl_surface()).namespaced(1);
+                let id = Id::from_wayland_resource(layer.wl_surface());
                 let size = geometry.size.to_physical_precise_round(scale);
                 let radius = (look.corner_radius as f64 * scale.x) as f32;
-                underlay.extend(live(id, Rectangle::new(at, size), radius, 1.0));
+                let material = wear(&look.material, false);
+                underlay.extend(live(&id, Rectangle::new(at, size), radius, 1.0, material));
             }
         }
         if bg_layer_count != 1
@@ -269,10 +292,11 @@ impl State {
                           kind: WindowKind,
                           clip: Rectangle<i32, Physical>,
                           radius: f32,
-                          alpha: f32|
+                          alpha: f32,
+                          material: Option<Worn>|
          -> Option<Element> {
             if kind == WindowKind::Floating && !style.blur.xray {
-                return live(id.namespaced(1), clip, radius, alpha);
+                return live(id, clip, radius, alpha, material);
             }
             let (blur_cfg, shaders) = blur?;
             if !backdrop_updated {
@@ -351,8 +375,11 @@ impl State {
             let sx = half.size().w as f64 / out.w.max(1) as f64;
             let sy = half.size().h as f64 / out.h.max(1) as f64;
             Some(Element::from(BackdropPicture {
-                id: id.clone(),
-                commit: backdrop.commit,
+                id: match &material {
+                    Some(_) => id.namespaced(2 + Worn::namespace(material.as_ref())),
+                    None => id.clone(),
+                },
+                commit: material.as_ref().and_then(|m| m.ticks).unwrap_or(backdrop.commit),
                 shaders: shaders.clone(),
                 texture: half.clone(),
                 src: Rectangle::new(
@@ -364,6 +391,7 @@ impl State {
                 radius,
                 alpha,
                 blur: blur_cfg,
+                material,
             }))
         };
         let now = std::time::Instant::now();
@@ -469,7 +497,9 @@ impl State {
             }));
             if mapped.look.blur && !fullscreen && !solid_now {
                 let radius = px(inner_radius);
-                tiles.extend(behind(renderer, &mapped.backdrop, mapped.kind, clip, radius, fade));
+                let material = wear(&mapped.look.material, active);
+                let (id, kind) = (&mapped.backdrop, mapped.kind);
+                tiles.extend(behind(renderer, id, kind, clip, radius, fade, material));
             }
 
             if mapped.tab_bar > 0 {
@@ -546,7 +576,9 @@ impl State {
             leaving.extend(ghost.drawn.pieces.iter().map(picture));
             let solid = ghost.drawn.solid && fade >= 1.0 && stretch == Scale::from(1.0);
             if ghost.blur && !fullscreen && !solid {
-                leaving.extend(behind(renderer, &ghost.backdrop, ghost.kind, clip, radius, fade));
+                let material = wear(&ghost.material, false);
+                let (id, kind) = (&ghost.backdrop, ghost.kind);
+                leaving.extend(behind(renderer, id, kind, clip, radius, fade, material));
             }
             if width > 0 {
                 let color = faded(ghost.drawn.border, fade);
@@ -584,7 +616,9 @@ impl State {
         all.extend(below_sticky);
         all.append(&mut underlay);
         self.render_stack = stack;
-        finish(all, offset)
+        let all = finish(all, offset);
+        self.materials.keep_moving(&self.loop_handle);
+        all
     }
 
     /// Shown where nothing else is.

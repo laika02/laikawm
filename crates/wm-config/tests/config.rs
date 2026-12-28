@@ -179,8 +179,11 @@ fn effects_and_hooks() {
     assert!(config.hooks[1].matches("locked", None));
     assert_eq!(config.rules_for("x", "").blur, Some(false));
 
-    assert_eq!(config.layer_look("waybar"), LayerLook { blur: true, corner_radius: 0 });
-    assert_eq!(config.layer_look("a-menu"), LayerLook { blur: true, corner_radius: 8 });
+    assert_eq!(config.layer_look("waybar"), LayerLook { blur: true, ..Default::default() });
+    assert_eq!(
+        config.layer_look("a-menu"),
+        LayerLook { blur: true, corner_radius: 8, ..Default::default() }
+    );
     assert_eq!(config.layer_look("wallpaper"), LayerLook::default());
 
     assert!(!config.profiler);
@@ -303,4 +306,47 @@ fn mod_stands_for_a_real_modifier() {
     let pressed = Mods { logo: true, shift: true, ..Mods::default() };
     assert_eq!(written, pressed.normalized(ModKey::Super));
     assert_ne!(written, pressed.normalized(ModKey::Alt));
+}
+
+#[test]
+fn materials() {
+    let dir = Dir::new("materials");
+    let text = r#"
+        appearance { blur { enabled #true; }; }
+        material "glass" { values { bend 0.3; }; }
+        material "water" { file "water.frag"; fps 20; }
+        window-rule { match app-id="."; material "glass"; }
+        window-rule { match app-id="^b$"; material "none"; }
+        layer-rule { match namespace="bar"; material "water"; }
+        layer-rule { match namespace="bare"; blur #false; }
+        layer-rule { match namespace="barn"; material "none"; }
+        "#;
+    let config = dir.load(text).unwrap();
+    assert_eq!(config.rules_for("a", "").material.as_deref(), Some("glass"));
+    assert_eq!(config.rules_for("b", "").material.as_deref(), Some("none"));
+    let bar = config.layer_look("bar");
+    assert!(bar.blur && bar.material.as_deref() == Some("water"));
+    assert!(!config.layer_look("bare").blur);
+    let barn = config.layer_look("barn");
+    assert!(barn.blur && barn.material.is_none());
+    let used = config.used_materials();
+    let names: Vec<_> = used.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["glass", "water"], "what no rule asks for is left alone");
+    assert!(used[0].file.is_none() && used[0].values == [("bend".to_string(), 0.3)]);
+    let file = used[1].file.as_ref().unwrap();
+    assert!(used[1].fps == 20.0 && file.ends_with("water.frag") && config.files.contains(file));
+    let off = dir.load(&text.replace("enabled #true", "enabled #false")).unwrap();
+    assert!(off.used_materials().is_empty());
+    assert!(Config::builtin().used_materials().is_empty());
+    for (text, message) in [
+        ("material { fps 1; }", "needs a name"),
+        ("material \"none\"", "not one"),
+        ("material \"mud\" { fps 1; }", "needs a 'file'"),
+        ("material \"glass\" { blur 1; }", "unknown setting 'blur'"),
+        ("window-rule { match app-id=\"x\"; material \"mud\"; }", "no such material"),
+        ("layer-rule { match namespace=\"x\"; material \"mud\"; }", "no such material"),
+    ] {
+        let error = dir.load(text).unwrap_err().to_string();
+        assert!(error.contains(message), "{text}: {error}");
+    }
 }

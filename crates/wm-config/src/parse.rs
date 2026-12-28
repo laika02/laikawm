@@ -10,8 +10,8 @@ use wm_core::{Axis, Command, Direction, LayoutParams, WorkspaceId};
 use crate::effects::LayerRule;
 use crate::{
     Action, Animation, Animations, Bind, Binds, Blur, Color, Config, Curve, Error, Hook, Key,
-    Keyboard, Match, ModKey, NightLight, NightMode, OutputConfig, Pointer, Rule, RuleEffect,
-    ScreenShader, Shadow, Switch, Trigger,
+    Keyboard, Match, Material, ModKey, NightLight, NightMode, OutputConfig, Pointer, Rule,
+    RuleEffect, ScreenShader, Shadow, Switch, Trigger,
 };
 
 fn number(value: &KdlValue) -> Option<f64> {
@@ -44,6 +44,7 @@ pub fn base() -> Config {
             contrast: 1.0,
             saturation: 1.0,
         },
+        materials: Material::BUILT_IN.map(Material::new).to_vec(),
         animations: Animations {
             enabled: false,
             window_open: NO_ANIMATION,
@@ -389,7 +390,8 @@ impl Source<'_> {
     }
 
     fn layer_rule(&self, node: &KdlNode) -> Result<LayerRule> {
-        let mut rule = LayerRule { matches: Vec::new(), blur: None, corner_radius: None };
+        let mut rule =
+            LayerRule { matches: Vec::new(), blur: None, material: None, corner_radius: None };
         for n in self.block(node)? {
             match n.name().value() {
                 "match" => {
@@ -406,6 +408,7 @@ impl Source<'_> {
                     rule.matches.push(regex);
                 }
                 "blur" => rule.blur = Some(self.boolean(n)?),
+                "material" => rule.material = Some(self.string(n)?.to_string()),
                 "corner-radius" => rule.corner_radius = Some(self.int(n, 0, 100)?),
                 _ => return Err(self.unknown(n, "layer-rule")),
             }
@@ -538,17 +541,54 @@ impl Source<'_> {
                         _ => return Err(self.error(n, "'pointer' needs \"shader\" or \"plane\"")),
                     }
                 }
-                "values" => {
-                    for n in self.block(n)? {
-                        let name = n.name().value().to_string();
-                        let value = self.float(n, -1e6, 1e6)?;
-                        // Later files may override.
-                        shader.values.retain(|(other, _)| *other != name);
-                        shader.values.push((name, value));
-                    }
-                }
+                "values" => self.values(&mut shader.values, n)?,
                 _ => return Err(self.unknown(n, "screen-shader")),
             }
+        }
+        Ok(())
+    }
+
+    /// Constants of a shader.
+    fn values(&self, values: &mut Vec<(String, f64)>, node: &KdlNode) -> Result<()> {
+        for n in self.block(node)? {
+            let name = n.name().value().to_string();
+            let value = self.float(n, -1e6, 1e6)?;
+            // Later files may override.
+            values.retain(|(other, _)| *other != name);
+            values.push((name, value));
+        }
+        Ok(())
+    }
+
+    fn material(&self, config: &mut Config, node: &KdlNode) -> Result<()> {
+        let name = match node.entries() {
+            [e] if e.name().is_none() => e.value().as_string(),
+            _ => None,
+        };
+        let name = name.filter(|n| *n != Material::NONE);
+        let name = name
+            .ok_or_else(|| self.error(node, "'material' needs a name, and \"none\" is not one"))?;
+        let at = config.materials.iter().position(|m| m.name == name).unwrap_or_else(|| {
+            config.materials.push(Material::new(name));
+            config.materials.len() - 1
+        });
+        for n in node.children().map_or(&[][..], |c| c.nodes()) {
+            let material = &mut config.materials[at];
+            match n.name().value() {
+                "file" => {
+                    let target = self.path_to(self.string(n)?);
+                    // A change to it counts like one to the configuration.
+                    config.files.push(target.clone());
+                    material.file = Some(target);
+                }
+                "fps" => material.fps = self.float(n, 0.0, 240.0)?,
+                "values" => self.values(&mut material.values, n)?,
+                _ => return Err(self.unknown(n, "material")),
+            }
+        }
+        if config.materials[at].file.is_none() && !Material::BUILT_IN.contains(&name) {
+            let known = Material::BUILT_IN.join(" and ");
+            return Err(self.error(node, format!("it needs a 'file'; only {known} are built in")));
         }
         Ok(())
     }
@@ -781,6 +821,7 @@ impl Source<'_> {
                 "sticky" => effect.sticky = Some(self.boolean(n)?),
                 "dim" => effect.dim = Some(self.boolean(n)?),
                 "blur" => effect.blur = Some(self.boolean(n)?),
+                "material" => effect.material = Some(self.string(n)?.to_string()),
                 "swallow" => effect.swallow = Some(self.boolean(n)?),
                 "border" => effect.border = Some(self.int(n, 0, 50)?),
                 "floating-border" => effect.floating_border = Some(self.int(n, 0, 50)?),
@@ -944,6 +985,7 @@ impl Source<'_> {
                     let nodes = node.children().map_or(&[][..], |c| c.nodes());
                     self.binds(nodes, config.modes.entry(name.to_string()).or_default())?;
                 }
+                "material" => self.material(config, node)?,
                 "layer-rule" => config.layer_rules.push(self.layer_rule(node)?),
                 "window-rule" => config.rules.push(self.rule(node)?),
                 _ => return Err(self.unknown(node, "the configuration")),
@@ -1077,6 +1119,12 @@ pub fn check(config: &Config, path: &Path) -> Result<()> {
             let message = format!("enter-mode \"{name}\": there is no such mode");
             return Err(Error { file: path.into(), line: 1, column: 1, message });
         }
+    }
+    if let Some(name) =
+        config.material_names().find(|n| config.materials.iter().all(|m| m.name != **n))
+    {
+        let message = format!("material \"{name}\": there is no such material");
+        return Err(Error { file: path.into(), line: 1, column: 1, message });
     }
     Ok(())
 }

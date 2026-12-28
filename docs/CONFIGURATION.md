@@ -113,6 +113,64 @@ alternatives, and later rules win. waybar uses `waybar`, wofi `wofi`, mako
 `notifications`; for others, look for `get_layer_surface` in the output of
 `WAYLAND_DEBUG=1 PROGRAM`. This needs `blur` to be `enabled`.
 
+### Materials
+
+Experimental: what shaders may use can still change. A material is a shader that
+draws the blurred background of a window, instead of just showing it. `frosted`
+and `glass` are built in, and rules say what is made of them:
+
+```kdl
+appearance { corner-radius 18; blur { enabled #true; radius 2; passes 1; }; }
+
+window-rule { match app-id="^Alacritty$"; material "glass"; }
+layer-rule { match namespace="^launcher$"; material "frosted"; corner-radius 12; }
+
+material "glass" { values { bend 0.6; tint -0.1; }; }   // optional
+```
+
+It shows where the window is translucent, so the program must be, or have an
+`opacity` rule, which also makes its text fainter. How blurred the background is
+follows from `blur` for all of them: `glass` is best with one pass, `frosted` with
+two or three. `material "none"` in a later rule goes back to the plain blur. A
+`layer-rule` with a material needs no `blur #true`.
+
+To make your own, name a `file`:
+
+```kdl
+material "water" { file "water.frag"; fps 30; values { waves 3.0; }; }
+```
+
+```glsl
+const float WAVES = 2.0;      // `values` can change such lines
+uniform float time;           // seconds; leave it out if nothing moves
+
+vec3 material(vec2 p) {
+    float wave = sin(p.y / (20.0 * scale) + time * WAVES);
+    return behind(p + vec2(wave * 4.0 * scale, 0.0));
+}
+```
+
+That function is all there is to write, in GLSL ES 1.00. `p` is the place in the
+window, in pixels from its upper left corner; the color returned is drawn there.
+It can use
+
+- `behind(p)`: what is behind the window, blurred. Beyond the window's edge it
+  may just repeat the edge.
+- `window`, `radius`, `scale`: its size, its corner radius, both in pixels, and
+  how many of them are one at scale 1
+- `edge(p, radius)`: how far inside the edge a place is
+- `outward(p, radius)`: the direction to the nearest edge, of length 1
+- `grain(p)`: noise from 0 to 1
+- `uniform float focused;`, if it says so itself: 1 for the active window
+
+laikawm cuts the corners round and fades it. Shaders with `time` are redrawn `fps`
+times a second (30), but only while such a window is shown. Changes to the file
+apply at once. If it does not compile, there is the plain blur, `laikactl get`
+says why under `materials`, and the log says where.
+
+A shader that is far too slow is not switched off by itself, unlike a screen
+shader. Remove the rule from another console if it comes to that.
+
 ## Animations
 
 ```kdl
@@ -380,9 +438,9 @@ Settings: `floating`, `size` (content, floating windows only), `workspace`,
 `floating-border` (the same, only while it floats), `keep-centered` (`#true`: a
 floating window that changes its own size does so around its centre, not from the
 top left corner, and stays inside the usable area if it was), `opacity` (0-1), `dim`
-(`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it),
+(`#false` exempts from `dim-inactive`), `blur` (`#false`: none behind it), `material` (see [Materials](#materials)),
 `swallow` (see below). Rules apply when a window opens; later
-title changes have no effect. Changed `border`, `floating-border`, `keep-centered`, `opacity`, `dim` and `blur` rules also
+title changes have no effect. Changed `border`, `floating-border`, `keep-centered`, `opacity`, `dim`, `blur` and `material` rules also
 reach open windows when the configuration is reloaded. `laikactl get windows` shows app ids and titles.
 
 ### Swallowing

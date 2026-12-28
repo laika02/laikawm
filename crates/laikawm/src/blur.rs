@@ -10,7 +10,7 @@
 //! compositing draw (`grow_surface`), eliminating the full-resolution `result`
 //! texture and saving ~64 MB/frame of 4K bandwidth.
 
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use anyhow::{Result, anyhow};
 use smithay::{
@@ -22,7 +22,7 @@ use smithay::{
             damage::OutputDamageTracker,
             element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
             gles::{
-                GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
+                GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
                 ffi::{self, Gles2, types::GLuint},
             },
             utils::{CommitCounter, OpaqueRegions},
@@ -34,6 +34,7 @@ use wm_config::Blur;
 
 use crate::{
     effects::{KawasePipeline, Shaders, rounding},
+    material::Worn,
     profiler::Probe,
     render::OutputElement,
 };
@@ -111,6 +112,18 @@ fn grow_rounding_uniforms(
         Uniform::new("inset", [0.5 / size.w as f32, 0.5 / size.h as f32]),
         Uniform::new("adjust", [brightness as f32, contrast as f32, saturation as f32]),
     ]
+}
+
+/// The shader for the final draw, and all it needs to know.
+fn last_step<'a>(
+    shaders: &'a Shaders,
+    material: Option<&'a Worn>,
+    usual: &'a [Uniform<'static>],
+) -> (&'a GlesTexProgram, Cow<'a, [Uniform<'static>]>) {
+    match material {
+        Some(worn) => (&worn.program, worn.uniforms(usual).into()),
+        None => (&shaders.grow_surface, usual.into()),
+    }
 }
 
 /// Saves and restores GLES state touched by [`run_kawase_in_context`].
@@ -361,6 +374,8 @@ pub struct Live {
     pub rect: Rectangle<i32, Physical>,
     pub radius: f32,
     pub alpha: f32,
+    /// Draws what was blurred, instead of just showing it.
+    pub material: Option<Worn>,
     /// Times it, if anybody wants to know.
     pub probe: Option<Probe>,
 }
@@ -534,6 +549,7 @@ impl RenderElement<GlesRenderer> for Live {
         let window = Rectangle::from_size(self.rect.size);
         let part = Rectangle::new(at, dst.size);
         let uniforms = grow_rounding_uniforms(half, whole, part, window, self.radius, self.blur);
+        let (program, uniforms) = last_step(&self.shaders, self.material.as_ref(), &uniforms);
         frame.render_texture_from_to(
             half,
             whole,
@@ -542,7 +558,7 @@ impl RenderElement<GlesRenderer> for Live {
             opaque_regions,
             Transform::Normal,
             self.alpha,
-            Some(&self.shaders.grow_surface),
+            Some(program),
             &uniforms,
         )
     }
@@ -565,6 +581,7 @@ pub struct BackdropPicture {
     pub radius: f32,
     pub alpha: f32,
     pub blur: Blur,
+    pub material: Option<Worn>,
 }
 
 impl Element for BackdropPicture {
@@ -621,6 +638,7 @@ impl RenderElement<GlesRenderer> for BackdropPicture {
             self.radius,
             self.blur,
         );
+        let (program, uniforms) = last_step(&self.shaders, self.material.as_ref(), &uniforms);
         frame.render_texture_from_to(
             &self.texture,
             src,
@@ -629,7 +647,7 @@ impl RenderElement<GlesRenderer> for BackdropPicture {
             opaque_regions,
             Transform::Normal,
             self.alpha,
-            Some(&self.shaders.grow_surface),
+            Some(program),
             &uniforms,
         )
     }

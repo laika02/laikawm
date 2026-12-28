@@ -194,18 +194,43 @@ pub struct Blur {
     pub saturation: f64,
 }
 
+/// What windows are made of where they are translucent: a shader that draws
+/// the blurred background, instead of just showing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Material {
+    pub name: String,
+    /// Only the built-in ones can do without.
+    pub file: Option<PathBuf>,
+    /// How often one that moves by itself does so. With 0 it keeps still.
+    pub fps: f64,
+    /// Constants of the shader to set to something else.
+    pub values: Vec<(String, f64)>,
+}
+
+impl Material {
+    pub const BUILT_IN: [&str; 2] = ["frosted", "glass"];
+    /// In a rule: just the blur.
+    pub const NONE: &str = "none";
+
+    pub(crate) fn new(name: &str) -> Self {
+        Self { name: name.into(), file: None, fps: 30.0, values: Vec::new() }
+    }
+}
+
 /// Appearance of bars, launchers and the like, by their namespace.
 #[derive(Debug, Clone)]
 pub(crate) struct LayerRule {
     pub matches: Vec<Regex>,
     pub blur: Option<bool>,
+    pub material: Option<String>,
     pub corner_radius: Option<i32>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LayerLook {
     /// Whether to blur what is behind them.
     pub blur: bool,
+    pub material: Option<String>,
     /// The blur's, to fit corners they draw themselves.
     pub corner_radius: i32,
 }

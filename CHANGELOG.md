@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `material` in a rule draws the blurred background of windows and panels with a shader:
+  `frosted`, `glass`, or one of your own. Experimental.
 - Changing the configuration file, as themes do, no longer causes a hitch. The file is read
   in the background, and screens keep their buffers and color tables.
 - `draw-ahead #true` begins the next frame early while the GPU is too slow for the display.
