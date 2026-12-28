@@ -204,7 +204,7 @@ impl Scene {
 }
 
 /// The shader's text, with some of its constants set to other values.
-fn with_values(source: &str, values: &[(String, f64)]) -> Result<String> {
+pub fn with_values(source: &str, values: &[(String, f64)]) -> Result<String> {
     let mut lines: Vec<String> = source.lines().map(Into::into).collect();
     for (name, value) in values {
         let name = name.replace('-', "_");
@@ -223,16 +223,20 @@ fn with_values(source: &str, values: &[(String, f64)]) -> Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
-fn read(wanted: &Wanted) -> Result<String> {
-    let Some(path) = &wanted.file else {
-        return with_values(CRT, &wanted.values);
-    };
+/// The text of a shader's file.
+pub fn read_source(path: &Path) -> Result<String> {
     let about = std::fs::metadata(path).with_context(|| path.display().to_string())?;
     if !about.is_file() || about.len() > LONGEST {
         bail!("{}: not a file, or too long", path.display());
     }
-    let source = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-    with_values(&source, &wanted.values).with_context(|| path.display().to_string())
+    std::fs::read_to_string(path).with_context(|| path.display().to_string())
+}
+
+fn read(wanted: &Wanted) -> Result<String> {
+    let Some(path) = &wanted.file else {
+        return with_values(CRT, &wanted.values);
+    };
+    with_values(&read_source(path)?, &wanted.values).with_context(|| path.display().to_string())
 }
 
 /// There while a shader is new. If it is there at the start, the last session

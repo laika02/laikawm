@@ -181,6 +181,83 @@ void main() {
 }
 ";
 
+/// What materials may use. The numbers are pixels of the window, from its upper
+/// left corner.
+const MATERIAL_HEAD: &str = "
+uniform float alpha;
+varying vec2 v_coords;
+uniform vec2 tex_size;
+uniform vec4 src;
+uniform vec4 dst;
+uniform vec2 window;
+uniform float radius;
+uniform vec2 reach;
+uniform vec2 inset;
+uniform vec3 adjust;
+uniform float scale;
+
+vec3 blurred(vec2 where) {
+    // Textures repeat; what is at one edge must not show at the other.
+    return texture2D(tex, clamp(where, inset, 1.0 - inset)).rgb;
+}
+
+vec3 behind(vec2 p) {
+    vec2 at = ((p - dst.xy) / dst.zw * src.zw + src.xy) / tex_size;
+    vec3 sum = blurred(at + vec2(-reach.x * 2.0, 0.0));
+    sum += blurred(at + vec2(-reach.x, reach.y)) * 2.0;
+    sum += blurred(at + vec2(0.0, reach.y * 2.0));
+    sum += blurred(at + vec2(reach.x, reach.y)) * 2.0;
+    sum += blurred(at + vec2(reach.x * 2.0, 0.0));
+    sum += blurred(at + vec2(reach.x, -reach.y)) * 2.0;
+    sum += blurred(at + vec2(0.0, -reach.y * 2.0));
+    sum += blurred(at + vec2(-reach.x, -reach.y)) * 2.0;
+    vec3 color = sum / 12.0 * adjust.x;
+    color = (color - 0.5) * adjust.y + 0.5;
+    color = mix(vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))), color, adjust.z);
+    return clamp(color, 0.0, 1.0);
+}
+
+float edge(vec2 p, float corner) {
+    return -rounded(p, window, corner);
+}
+
+vec2 outward(vec2 p, float corner) {
+    vec2 from = p - window * 0.5;
+    vec2 q = abs(from) - window * 0.5 + corner;
+    vec2 way = q.x > 0.0 && q.y > 0.0 ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    return way * vec2(from.x < 0.0 ? -1.0 : 1.0, from.y < 0.0 ? -1.0 : 1.0);
+}
+
+float grain(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+";
+
+const MATERIAL_MAIN: &str = "
+void main() {
+    vec2 p = (v_coords * tex_size - src.xy) / src.zw * dst.zw + dst.xy;
+    float inside = clamp(0.5 - rounded(p, window, radius), 0.0, 1.0);
+    gl_FragColor = vec4(clamp(material(p), 0.0, 1.0), 1.0) * alpha * inside;
+}
+";
+
+/// The whole shader around a material's function.
+pub fn material_source(function: &str) -> String {
+    // Mistakes are reported with the lines of its own file.
+    textured(&format!("{MATERIAL_HEAD}\n#line 1\n{function}\n{MATERIAL_MAIN}"))
+}
+
+fn textured(body: &str) -> String {
+    format!(
+        "#version 100\n//_DEFINES_\n#if defined(EXTERNAL)\n\
+         #extension GL_OES_EGL_image_external : require\n#endif\nprecision highp float;\n\
+         #if defined(EXTERNAL)\nuniform samplerExternalOES tex;\n#else\n\
+         uniform sampler2D tex;\n#endif\n{ROUNDED}{body}"
+    )
+}
+
 /// Dedicated GLES2 state for running all Dual Kawase shrink and intermediate
 /// grow passes inside a single GL command batch (zero intermediate flushes).
 pub struct KawasePipeline {
@@ -318,14 +395,6 @@ pub struct Shaders {
 impl Shaders {
     pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
         let name = UniformName::new;
-        let textured = |body: &str| {
-            format!(
-                "#version 100\n//_DEFINES_\n#if defined(EXTERNAL)\n\
-             #extension GL_OES_EGL_image_external : require\n#endif\nprecision highp float;\n\
-             #if defined(EXTERNAL)\nuniform samplerExternalOES tex;\n#else\n\
-             uniform sampler2D tex;\n#endif\n{ROUNDED}{body}"
-            )
-        };
         let kawase = Rc::new(KawasePipeline::new(renderer)?);
         let grow_surface = renderer.compile_custom_texture_shader(
             textured(GROW_SURFACE),

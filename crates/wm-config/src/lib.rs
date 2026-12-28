@@ -13,8 +13,8 @@ use regex::Regex;
 use wm_core::{Command, Direction, LayoutParams, WorkspaceId};
 
 pub use effects::{
-    Animation, Animations, Blur, Curve, Hook, LayerLook, NightLight, NightMode, ScreenShader,
-    Spring, Switch,
+    Animation, Animations, Blur, Curve, Hook, LayerLook, Material, NightLight, NightMode,
+    ScreenShader, Spring, Switch,
 };
 pub use keys::{Key, ModKey, Mods};
 
@@ -141,6 +141,8 @@ pub struct RuleEffect {
     /// Whether to dim it while it has no focus.
     pub dim: Option<bool>,
     pub blur: Option<bool>,
+    /// The name of one, or [`Material::NONE`].
+    pub material: Option<String>,
     /// `true`: programs started from it take its place while they are open.
     /// `false`: it never takes the place of another.
     pub swallow: Option<bool>,
@@ -166,6 +168,7 @@ pub struct Config {
     pub dim_inactive: f64,
     pub shadow: Shadow,
     pub blur: Blur,
+    pub materials: Vec<Material>,
     pub animations: Animations,
     pub night_light: NightLight,
     pub screen_shader: ScreenShader,
@@ -246,11 +249,27 @@ impl Config {
         Ok(config)
     }
 
+    fn material_names(&self) -> impl Iterator<Item = &String> {
+        let windows = self.rules.iter().filter_map(|r| r.effect.material.as_ref());
+        let layers = self.layer_rules.iter().filter_map(|r| r.material.as_ref());
+        windows.chain(layers).filter(|n| *n != Material::NONE)
+    }
+
+    /// Those that a rule asks for, while there is blur for them to draw.
+    pub fn used_materials(&self) -> Vec<Material> {
+        let used = |m: &&Material| self.material_names().any(|n| *n == m.name);
+        self.materials.iter().filter(|_| self.blur.enabled).filter(used).cloned().collect()
+    }
+
     /// Combines all rules matching a layer surface. Later rules win.
     pub fn layer_look(&self, namespace: &str) -> LayerLook {
         let mut look = LayerLook::default();
         for rule in &self.layer_rules {
             if rule.matches.iter().any(|m| m.is_match(namespace)) {
+                if let Some(name) = &rule.material {
+                    look.material = Some(name.clone()).filter(|n| n != Material::NONE);
+                    look.blur |= look.material.is_some();
+                }
                 look.blur = rule.blur.unwrap_or(look.blur);
                 look.corner_radius = rule.corner_radius.unwrap_or(look.corner_radius);
             }
@@ -278,6 +297,9 @@ impl Config {
                 out.opacity = e.opacity.or(out.opacity);
                 out.dim = e.dim.or(out.dim);
                 out.blur = e.blur.or(out.blur);
+                if e.material.is_some() {
+                    out.material.clone_from(&e.material);
+                }
                 out.swallow = e.swallow.or(out.swallow);
             }
         }

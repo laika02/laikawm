@@ -143,6 +143,7 @@ impl State {
         if (new.profiler, new.profiler_panel) != (old.profiler, old.profiler_panel) {
             self.profiler_forced = None;
         }
+        self.apply_materials();
         self.apply_profiler();
         self.shader_reconfigured(old.screen_shader.enabled);
         self.stop_repeat();

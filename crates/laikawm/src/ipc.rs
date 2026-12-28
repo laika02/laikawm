@@ -201,7 +201,9 @@ fn changes(old: &Value, new: &Value) -> Vec<Value> {
             Some(_) => {}
         }
     }
-    for part in ["workspaces", "outputs", "mode", "config", "night_light", "screen_shader"] {
+    for part in
+        ["workspaces", "outputs", "mode", "config", "night_light", "screen_shader", "materials"]
+    {
         if old[part] != new[part] {
             events.push(json!({ "event": format!("{part}_changed"), part: new[part] }));
         }
@@ -595,6 +597,7 @@ impl State {
                 "temperature": self.night_temperature(),
             },
             "screen_shader": self.shader_state(),
+            "materials": self.material_state(),
             "outputs": outputs,
             "workspaces": workspaces,
             "windows": windows,

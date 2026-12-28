@@ -17,6 +17,7 @@ mod input;
 mod ipc;
 mod layers;
 mod lock;
+mod material;
 mod native;
 mod nested;
 mod night;
@@ -143,6 +144,7 @@ fn main() -> Result<()> {
     state.init_xwayland();
     state.watch_night_schedule();
     state.apply_profiler();
+    state.apply_materials();
     state.start_shader();
     state.watch_config();
 

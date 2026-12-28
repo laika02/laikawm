@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `material` in a rule draws the blurred background of windows and panels with a shader:
+  `frosted`, `glass`, or one of your own. Experimental.
 - Virtual machines and remote desktops can get the keys that are bound here.
   `shortcuts-inhibit-toggle`, by default Mod+Escape, takes them back.
 - `install.sh` builds, installs and removes laikawm on Arch-based distributions.

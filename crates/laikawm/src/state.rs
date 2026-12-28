@@ -178,6 +178,7 @@ pub struct Look {
     pub opacity: f32,
     pub dim: bool,
     pub blur: bool,
+    pub material: Option<String>,
     /// Instead of the usual border width.
     pub border: Option<i32>,
     /// Instead of that while it floats.
@@ -191,6 +192,7 @@ impl Look {
             opacity: rules.opacity.unwrap_or(1.0) as f32,
             dim: rules.dim.unwrap_or(true),
             blur: rules.blur.unwrap_or(true),
+            material: rules.material.clone().filter(|n| n != wm_config::Material::NONE),
             border: rules.border,
             floating_border: rules.floating_border,
             keep_centered: rules.keep_centered.unwrap_or(false),
@@ -308,6 +310,7 @@ pub struct State {
     /// One over everything, if it is on.
     pub screen_shader: Option<crate::shader::ScreenShader>,
     pub shading: crate::shader::Shading,
+    pub materials: crate::material::Materials,
     pub hdr: crate::hdr::Hdr,
     /// Whether to show its panel, if set by hand.
     pub profiler_forced: Option<bool>,
@@ -496,6 +499,7 @@ impl State {
             shaders,
             screen_shader: None,
             shading: Default::default(),
+            materials: Default::default(),
             hdr: Default::default(),
             profiler_forced: None,
             cursors,

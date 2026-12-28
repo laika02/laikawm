@@ -281,6 +281,10 @@ profiler off
 // Blur behind a translucent bar or launcher.
 // layer-rule { match namespace="^waybar$"; blur #true; }
 
+// Glass behind translucent windows, or "frosted"; needs blur, and looks best with
+// one pass. docs/CONFIGURATION.md tells how to write your own.
+// window-rule { match app-id="^Alacritty$"; material "glass"; }
+
 // Programs started from a terminal take its place while they are open.
 // window-rule { match app-id="^Alacritty$"; swallow #true; }
 
